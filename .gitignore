@@ -1,0 +1,24 @@
+# 빌드 산출물
+dist/
+deploy/index.txt
+deploy/index.html
+
+# 로컬/비밀값
+.env
+.env.*
+*.log
+.wrangler/
+.dev.vars
+
+# 개발 중 캡처·내려받은 파일
+screenshots/
+downloads/
+*.png
+*.tmp
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+__pycache__/
