@@ -472,7 +472,7 @@ a{color:inherit;}
   padding:8px 6px;border-bottom:1px solid rgba(0,0,0,.06);width:100%;text-align:left;}
 .dayrow:active{background:rgba(0,0,0,.04);}
 .drtime{font-family:ui-monospace,Menlo,monospace;font-size:12px;font-weight:800;color:var(--coral);}
-.drmain{min-width:0;display:flex;flex-direction:column;gap:2px;}
+.drmain{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;}
 .drmain b{font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .drloc{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .dract{display:flex;gap:3px;}
