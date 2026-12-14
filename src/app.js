@@ -200,10 +200,38 @@
     var cfg = doc.cfg || baseCfg(tripId);
     cfg.tripId = tripId;
     if (!cfg.homeTz) cfg.homeTz = 'Asia/Seoul';
-    if (!Array.isArray(cfg.tickets) || !cfg.tickets.length) {
+    if (!Array.isArray(cfg.tickets)) {
       cfg.tickets = [{ id: TD.id('t'), label: '나', pax: '', accent: 'coral', date: cfg.start, note: '' }];
     }
-    if (!Array.isArray(doc.record) || !doc.record.length) doc.record = makeRecord([]);
+    // 카드(티켓)는 대시보드에서 직접 추가·편집·삭제한다 — 비어 있어도 그대로 둔다(추가 버튼으로 만든다)
+    cfg.tickets = cfg.tickets.filter(function (t) { return t && typeof t === 'object'; }).map(function (t) {
+      var out = {
+        id: String(t.id || TD.id('t')),
+        label: String(t.label == null ? '' : t.label).slice(0, 24),
+        pax: String(t.pax == null ? '' : t.pax).slice(0, 32),
+        fromCode: String(t.fromCode == null ? '' : t.fromCode).slice(0, 6),
+        fromLabel: String(t.fromLabel == null ? '' : t.fromLabel).slice(0, 12),
+        toCode: String(t.toCode == null ? '' : t.toCode).slice(0, 6),
+        toLabel: String(t.toLabel == null ? '' : t.toLabel).slice(0, 12),
+        accent: String(t.accent == null ? '' : t.accent),
+        status: String(t.status == null ? '' : t.status).slice(0, 8),
+        date: String(t.date == null ? '' : t.date),
+        note: String(t.note == null ? '' : t.note)
+      };
+      if (out.accent !== 'teal' && out.accent !== 'gold' && out.accent !== 'coral') out.accent = 'coral';
+      if (!out.label) out.label = '티켓';
+      if (!out.date) out.date = cfg.start || '';
+      return out;
+    });
+    if (!Array.isArray(doc.record)) doc.record = makeRecord([]);
+    doc.record = doc.record.filter(function (r) { return r && typeof r === 'object'; }).map(function (r, i) {
+      return {
+        k: String(r.k || ('r' + i)),
+        label: String(r.label == null ? '' : r.label),
+        value: String(r.value == null ? '' : r.value)
+      };
+    });
+    if (!doc.record.length) doc.record = makeRecord([]);
     if (!Array.isArray(doc.schedule)) doc.schedule = [];
     if (!Array.isArray(doc.checklist) || !doc.checklist.length) doc.checklist = [{ id: 1, name: '나', data: TD.buildChecklist(cfg) }];
     doc.checklist = doc.checklist.filter(function (l) { return l && typeof l === 'object'; }).map(function (l) {
@@ -259,7 +287,10 @@
     filterMember: '',
     calMonth: '',
     back: null,
-    askedMe: false
+    askedMe: false,
+    recordEdit: false,
+    tkBack: '',
+    sheet: ''
   };
   loadView();
   var saveTimer = null, lastSent = '', serverState = 'unknown';
@@ -740,34 +771,39 @@
   function viewDday() {
     var c = cfg();
     var tickets = (c.tickets || []).map(ticketHTML).join('');
-    var rows = (S.record || []).map(function (r) {
-      return '<div class="recrow"><div class="reckey" contenteditable="true" data-reclabel="' + esc(r.k) + '">' + esc(r.label) + '</div>' +
-        '<div class="recval" contenteditable="true" data-recval="' + esc(r.k) + '">' + esc(r.value) + '</div></div>';
-    }).join('');
     var n = nights();
     var tzd = tzDiffHours(c.homeTz || 'Asia/Seoul', c.tz || 'Asia/Seoul');
     var inf = TD.inferSettings(c.city || '');
+    var heroEyebrow = (c.region || (inf.region || '')) || (c.country || 'MY TRIP');
     return '' +
       '<section class="view">' +
-      '  <div class="hero">' +
-      '    <p class="eyebrow">' + esc((c.region || (inf.region || '')) || (c.country || 'MY TRIP')) + '</p>' +
-      '    <h1>' + esc(c.city || c.title || '여행') + ' 가는 날까지 <em>디데이</em></h1>' +
+      '  <div class="hero" data-act="settings" title="누르면 여행 정보를 바로 고칩니다">' +
+      '    <button class="heroedit" data-act="settings" title="히어로 문구·기간·공항·통화·시차 고치기">✏️</button>' +
+      '    <p class="eyebrow">' + esc(heroEyebrow) + '</p>' +
+      '    <h1>' + (c.headline ? esc(c.headline) : esc(c.city || c.title || '여행') + ' 가는 날까지 <em>디데이</em>') + '</h1>' +
       '    <p class="sub">' + esc(TD.prettyDate(c.start) + ' ~ ' + TD.prettyDate(c.end) + ' · ' + n + '박 ' + (n + 1) + '일') + '</p>' +
       '  </div>' +
 
       '  <div class="chips">' +
-      '    <button class="chip" data-act="settings"><b>' + n + '박 ' + (n + 1) + '일</b><span>기간</span></button>' +
-      '    <button class="chip" data-act="settings"><b>' + esc(c.fromCode || '—') + ' → ' + esc(c.toCode || '—') + '</b><span>항공</span></button>' +
-      '    <button class="chip" data-act="settings"><b>' + esc(rateLabel(c)) + '</b><span>' + esc((curInfo(c).name || c.currency)) + '</span></button>' +
-      '    <button class="chip" data-act="settings"><b>' + esc(diffLabel(tzd)) + '</b><span>' + esc((c.tz || '').replace('Asia/', '').replace('Pacific/', '')) + '</span></button>' +
+      '    <button class="chip" data-act="settings" title="기간 고치기"><b>' + n + '박 ' + (n + 1) + '일</b><span>기간</span></button>' +
+      '    <button class="chip" data-act="settings" title="출발·도착 공항 고치기"><b>' + esc(c.fromCode || '—') + ' → ' + esc(c.toCode || '—') + '</b><span>항공</span></button>' +
+      '    <button class="chip" data-act="settings" title="통화·환율 고치기"><b>' + esc(rateLabel(c)) + '</b><span>' + esc((curInfo(c).name || c.currency)) + '</span></button>' +
+      '    <button class="chip" data-act="settings" title="시간대 고치기"><b>' + esc(diffLabel(tzd)) + '</b><span>' + esc((c.tz || '').replace('Asia/', '').replace('Pacific/', '')) + '</span></button>' +
+      '  </div>' +
+      '  <p class="chiphint">문구·요약 칩을 누르면 기간·공항·환율·시차를 바로 고칠 수 있어요</p>' +
+
+      '  <div class="tickets">' + tickets + (tickets ? '' : '<p class="tkempty">아직 카드(일행)가 없어요. 아래 버튼으로 첫 카드를 만들어 주세요.</p>') + '</div>' +
+      '  <div class="addtkrow">' +
+      '    <button class="addticket" data-act="tknew">＋ 카드(일행) 추가</button>' +
+      '    <button class="addticket sub" data-act="settings" title="여행 전체 설정">⚙︎ 전체 설정</button>' +
       '  </div>' +
 
-      '  <div class="tickets">' + tickets + '</div>' +
-      '  <button class="addticket" data-act="settings">＋ 티켓·일행 추가 · 전체 설정</button>' +
-
       '  <section class="record">' +
-      '    <h2>지금의 기록 <span class="muted">' + esc(TD.prettyDate(c.start).slice(0, 10)) + '</span></h2>' +
-      '    <div class="recwrap">' + rows + '</div>' +
+      '    <div class="rechd">' +
+      '      <h2>지금의 기록 <span class="muted">' + esc(TD.prettyDate(c.start).slice(0, 10)) + '</span></h2>' +
+      '      <button class="recbtn' + (ui.recordEdit ? ' on' : '') + '" data-act="recordedit">' + (ui.recordEdit ? '✓ 편집 완료' : '✏️ 편집') + '</button>' +
+      '    </div>' +
+      recordRowsHTML() +
       '    <p class="memo-label">메모 · 고칠 수 있어요</p>' +
       '    <div class="memo" id="memo" contenteditable="true" data-memo="1" data-placeholder="예: 발권 완료, 숙소 주소, 만나는 시간...">' + esc(S.memo || '') + '</div>' +
       '    <p class="foot">고친 내용은 서버(KV)에 저장되어 이 주소를 아는 모든 기기·모든 사람에게 그대로 보입니다. 공개 페이지이니 개인정보는 적지 마세요.</p>' +
@@ -775,6 +811,28 @@
 
       '  <footer class="foot-line">' + esc((c.city || '여행') + ' · ' + (c.toCode || '')) + ' <span class="sep">·</span> ' + esc(c.title || '') + '</footer>' +
       '</section>';
+  }
+
+  /* ---- 지금의 기록: 읽기 뷰 ↔ 항목 편집 뷰 ---- */
+  function recordRowsHTML() {
+    var rows = S.record || [];
+    if (ui.recordEdit) {
+      return '<div class="recwrap edit">' + rows.map(function (r) {
+        return '<div class="recrow edit">' +
+          '<input class="reckeyin" data-reclabel="' + esc(r.k) + '" value="' + esc(r.label) + '" placeholder="항목 이름" maxlength="24" aria-label="항목 이름">' +
+          '<textarea class="recvalin" data-recval="' + esc(r.k) + '" rows="2" placeholder="내용을 적어 주세요" aria-label="항목 내용">' + esc(r.value) + '</textarea>' +
+          '<button class="ckx del" data-act="recdel" data-k="' + esc(r.k) + '" title="이 항목 지우기">✕</button>' +
+          '</div>';
+      }).join('') +
+        '<button class="recadd" data-act="recadd">＋ 항목 추가</button>' +
+        '</div>';
+    }
+    return '<div class="recwrap">' + rows.map(function (r) {
+      return '<div class="recrow">' +
+        '<div class="reckey">' + esc(r.label) + '</div>' +
+        '<div class="recval">' + esc(r.value) + '</div>' +
+        '</div>';
+    }).join('') + '</div>';
   }
 
   function ticketHTML(t, idx) {
@@ -788,6 +846,9 @@
     var accent = t.accent === 'teal' ? 'var(--teal)' : t.accent === 'gold' ? 'var(--gold)' : 'var(--coral)';
     var from = t.fromLabel || t.fromCode || c.fromCode || '—';
     var to = t.toLabel || t.toCode || c.toCode || '—';
+    var status = String(t.status || '').trim();
+    var flagTxt = status || (n !== null && n <= 0 ? '출발' : '예정');
+    var flagOff = !status && !(n !== null && n <= 0);
     var mems = membersOfTicket(t.id);
     var cardItems = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'ticket' && it.ticketId === t.id; }).length;
     var memItems = (S.schedule || []).filter(function (it) {
@@ -795,7 +856,8 @@
     }).length;
     return '<article class="ticket tappable" style="--accent:' + accent + '" data-act="ticketdraw" data-tk="' + esc(t.id) + '" title="카드를 누르면 카드·개인 일정이 열립니다">' +
       '<div class="tk-main">' +
-      '  <div class="who">' + esc(t.label || '티켓') + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') + '</div>' +
+      '  <div class="who">' + esc(t.label || '티켓') + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') +
+      '    <button class="tkedit" data-act="tkedit" data-tk="' + esc(t.id) + '" title="카드 이름·인원·출발지·날짜 수정">✏️</button></div>' +
       '  <div class="dday"><span class="pre">' + pre + '</span><span class="num">' + num + '</span><span class="cap">' + esc(cap) + '</span></div>' +
       '  <div class="route"><span>' + esc(from) + '</span>' +
       '    <svg viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 6 H98" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" fill="none"/><path d="M88 2 L96 6 L88 10" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>' +
@@ -809,7 +871,7 @@
       '<div class="stub">' +
       '  <label>확정 출발일</label>' +
       '  <input type="date" value="' + esc(t.date || c.start) + '" data-ticketdate="' + esc(t.id) + '">' +
-      '  <div class="flag' + (n !== null && n > 0 ? '' : ' off') + '">' + (n !== null && n <= 0 ? '출발' : '예정') + '</div>' +
+      '  <div class="flag' + (flagOff ? ' off' : '') + '">' + esc(flagTxt) + '</div>' +
       '</div>' +
       '</article>';
   }
@@ -1092,6 +1154,7 @@
     root.classList.remove('open');
     root.innerHTML = '';
     document.body.classList.remove('noscroll');
+    ui.sheet = '';
   }
 
   /* ---- 유튜브 추천 ---- */
@@ -1239,6 +1302,7 @@
     if (!t) return;
     var c = cfg();
     ui.back = { type: 'ticket', id: tid };
+    ui.sheet = 'ticket';
     var n = ddayOf(t.date || c.start);
     var cd = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'ticket' && it.ticketId === tid; }).sort(byDateTime);
     var mems = membersOfTicket(tid);
@@ -1248,9 +1312,14 @@
     }
     var body = '' +
       '<div class="drawhd">' +
-      '  <div class="who">' + esc(t.label) + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') + '</div>' +
+      '  <div class="who">' + esc(t.label) + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') +
+      (t.status ? ' <span class="tkbadge">' + esc(t.status) + '</span>' : '') + '</div>' +
       '  <div class="drawmeta">' + esc(t.fromLabel || t.fromCode || c.fromCode || '—') + ' → ' + esc(t.toLabel || t.toCode || c.toCode || '—') +
       ' · ' + esc(TD.prettyDate(t.date || c.start)) + (n === null ? '' : ' · ' + (n > 0 ? 'D-' + n : n === 0 ? 'D-DAY' : 'D+' + (-n))) + '</div>' +
+      '</div>' +
+      '<div class="tkacts">' +
+      '  <button class="btn ghost" data-act="tkedit" data-tk="' + esc(tid) + '">✏️ 카드 정보 수정</button>' +
+      '  <button class="btn danger" data-act="tkdelcard" data-tk="' + esc(tid) + '">🗑 카드 삭제</button>' +
       '</div>' +
       '<h4 class="sect">카드 일정 · ' + esc(t.label) + ' 전체</h4>' +
       rows(cd) +
@@ -1271,6 +1340,109 @@
     openSheet('🎫 ' + t.label + ' · 카드 & 개인 일정', body,
       '<button class="btn ghost" data-act="drawerfilter" data-id="' + esc(tid) + '">📅 달력에서 보기</button>' +
       '<button class="btn primary" data-act="close">닫기</button>');
+  }
+
+  /* ---- 카드(티켓) 추가 · 편집 · 삭제 ---- */
+  function accentOptions(cur) {
+    var list = [['coral', '🔴 산호색'], ['teal', '🟢 청록색'], ['gold', '🟡 금색']];
+    return list.map(function (p) {
+      return '<option value="' + p[0] + '"' + (p[0] === cur ? ' selected' : '') + '>' + p[1] + '</option>';
+    }).join('');
+  }
+  function openTicketEdit(tid) {
+    var c = cfg();
+    var t = tid ? ticketById(tid) : null;
+    var isNew = !t;
+    var d = t || {
+      label: '', pax: '', fromCode: c.fromCode || '', fromLabel: '', toCode: c.toCode || '',
+      toLabel: '', accent: 'coral', status: '', date: c.start, note: ''
+    };
+    // 서랍에서 열었으면 저장 뒤 서랍으로, 설정에서 열었으면 설정으로 돌아온다
+    ui.tkBack = (tid && ui.sheet === 'ticket') ? tid : (ui.sheet === 'settings' ? 'settings' : '');
+    ui.sheet = 'tkedit';
+    var body = '' +
+      '<p class="muted small" style="margin-top:0">카드 한 장이 한 일행의 여행 티켓입니다. 여기서 고치면 대시보드 카드와 전체 설정에 똑같이 반영됩니다.</p>' +
+      '<label>카드 이름 <input id="t_label" value="' + esc(d.label) + '" placeholder="예: PYU · PYU Family" maxlength="24"></label>' +
+      '<label>인원·구성 태그 (선택) <input id="t_pax" value="' + esc(d.pax) + '" placeholder="예: 1 ADULT · 2 ADULTS · 2 KIDS" maxlength="32"></label>' +
+      '<div class="form2">' +
+      '  <label>출발지 코드 <input id="t_from" value="' + esc(d.fromCode) + '" placeholder="ICN" maxlength="6"></label>' +
+      '  <label>출발지 표시 (선택) <input id="t_fromlabel" value="' + esc(d.fromLabel) + '" placeholder="예: 호주" maxlength="12"></label>' +
+      '</div>' +
+      '<div class="form2">' +
+      '  <label>도착지 코드 <input id="t_to" value="' + esc(d.toCode) + '" placeholder="CEB" maxlength="6"></label>' +
+      '  <label>도착지 표시 (선택) <input id="t_tolabel" value="' + esc(d.toLabel) + '" placeholder="예: 세부" maxlength="12"></label>' +
+      '</div>' +
+      '<div class="form2">' +
+      '  <label>확정 출발일 <input id="t_date" type="date" value="' + esc(d.date || c.start) + '"></label>' +
+      '  <label>상태 배지 <input id="t_status" list="statlist" value="' + esc(d.status) + '" placeholder="예정 · 확정" maxlength="8">' +
+      '    <datalist id="statlist"><option>예정</option><option>확정</option><option>미정</option><option>취소</option></datalist></label>' +
+      '</div>' +
+      '<label>하단 설명 문구 (선택) <input id="t_note" value="' + esc(d.note) + '" placeholder="예: 출발 창 2027.06.25 ~ 06.28 · 체류 7~10일" maxlength="160"></label>' +
+      '<label>포인트 색상 <select id="t_accent">' + accentOptions(d.accent) + '</select></label>' +
+      '<p class="muted tiny">비워 두면 공항 코드는 여행 전체 설정(출발·도착 공항)을 그대로 따릅니다.</p>';
+    openSheet(isNew ? '＋ 새 카드(일행) 추가' : '✏️ 카드 정보 수정', body,
+      '<button class="btn ghost" data-act="' + (ui.tkBack === 'settings' ? 'settings' : ui.tkBack ? 'ticketdraw' : 'close') + '"' +
+      (ui.tkBack && ui.tkBack !== 'settings' ? ' data-tk="' + esc(ui.tkBack) + '"' : '') + '>취소</button>' +
+      '<button class="btn primary" data-act="saveticket" data-tk="' + esc(tid || '') + '" data-new="' + (isNew ? '1' : '') + '">' + (isNew ? '카드 추가' : '저장') + '</button>');
+  }
+
+  function saveTicketForm(tid, isNew) {
+    var c = cfg();
+    c.tickets = c.tickets || [];
+    var v = function (id) { var el = $('#' + id); return el ? String(el.value || '').trim() : ''; };
+    var label = v('t_label') || (isNew ? '새 카드' : '');
+    if (!label) { toast('카드 이름을 입력하세요', false); return; }
+    var t = tid ? ticketById(tid) : null;
+    if (!t) { t = { id: TD.id('t') }; c.tickets.push(t); }
+    t.label = label.slice(0, 24);
+    t.pax = v('t_pax').slice(0, 32);
+    t.fromCode = v('t_from').toUpperCase().slice(0, 6);
+    t.fromLabel = v('t_fromlabel').slice(0, 12);
+    t.toCode = v('t_to').toUpperCase().slice(0, 6);
+    t.toLabel = v('t_tolabel').slice(0, 12);
+    t.date = v('t_date') || c.start;
+    t.status = v('t_status').slice(0, 8);
+    t.note = v('t_note').slice(0, 160);
+    t.accent = v('t_accent') === 'teal' ? 'teal' : v('t_accent') === 'gold' ? 'gold' : 'coral';
+    var back = ui.tkBack; ui.tkBack = '';
+    touch();
+    if (back === 'settings') openSettings();
+    else if (back && ticketById(back)) openTicket(back);
+    else { ui.sheet = ''; closeSheet(); }
+    render();
+    toast(isNew ? '카드를 추가했어요 · ' + t.label : '카드 정보를 저장했어요 · ' + t.label, true);
+  }
+
+  function deleteTicket(tid) {
+    var t = ticketById(tid);
+    if (!t) return;
+    var c = cfg();
+    var mems = membersOfTicket(tid);
+    var memIds = mems.map(function (m) { return m.id; });
+    var cardItems = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'ticket' && it.ticketId === tid; }).length;
+    var memItems = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'member' && memIds.indexOf(it.memberId) >= 0; }).length;
+    var msg = '‘' + (t.label || '카드') + '’ 카드를 삭제할까요?';
+    if (cardItems || memItems || mems.length) {
+      msg += '\n\n이 카드의 일정 ' + cardItems + '개' + (mems.length ? ' · 구성원 ' + mems.length + '명의 개인 일정 ' + memItems + '개' : '') + '도 함께 삭제됩니다.';
+    }
+    if (!confirm(msg)) return;
+    c.tickets = (c.tickets || []).filter(function (x) { return x.id !== tid; });
+    S.members = members().filter(function (m) { return m.ticketId !== tid; });
+    S.schedule = (S.schedule || []).filter(function (it) {
+      if (it.ticketId === tid) return false;
+      if (it.memberId && memIds.indexOf(it.memberId) >= 0) return false;
+      return true;
+    });
+    (S.checklist || []).forEach(function (l) {
+      if (memIds.indexOf(l.ownerId) >= 0) l.ownerId = '';
+      l.sharedWith = (l.sharedWith || []).filter(function (x) { return memIds.indexOf(x) < 0; });
+    });
+    if (memIds.indexOf(meId()) >= 0) setMeId('');
+    if (ui.filterTicket === tid) ui.filterTicket = '';
+    if (memIds.indexOf(ui.filterMember) >= 0) ui.filterMember = '';
+    ui.back = null; ui.tkBack = ''; ui.sheet = '';
+    closeSheet(); saveView(); touch(); render();
+    toast('카드를 삭제했어요 · ' + (t.label || ''), true);
   }
 
   /* ---- 내 프로필 (이름 · 소속 카드) ---- */
@@ -1651,6 +1823,7 @@
 
   /* ---- 설정 ---- */
   function openSettings(after) {
+    ui.sheet = 'settings';
     var c = cfg();
     var inf = TD.inferSettings(c.city || '');
     var curOpts = Object.keys(TD.CURRENCIES).map(function (k) {
@@ -1667,8 +1840,10 @@
         '<input class="tklabel" value="' + esc(t.label) + '" placeholder="라벨 (나 · 가족 4명)">' +
         '<input class="tkpax" value="' + esc(t.pax) + '" placeholder="인원 표시">' +
         '<input class="tkdate" type="date" value="' + esc(t.date || c.start) + '">' +
+        '<input class="tkstat" value="' + esc(t.status || '') + '" placeholder="상태 (예정·확정)" maxlength="8">' +
         '<input class="tknote" value="' + esc(t.note || '') + '" placeholder="설명 (출발 창 등)">' +
-        '<button class="ckx del" data-act="tkdel" data-id="' + esc(t.id) + '">✕</button></div>';
+        '<button class="ckx del" data-act="tkdel" data-id="' + esc(t.id) + '">✕</button>' +
+        '<button class="tkpen" data-act="tkedit" data-tk="' + esc(t.id) + '" title="카드 정보 · 출발지·도착지·색상까지 고치기">✏️</button></div>';
     }).join('');
     var body = '' +
       '<label>여행 제목 <input id="s_title" value="' + esc(c.title) + '" placeholder="예: 세부 가족여행"></label>' +
@@ -1677,6 +1852,8 @@
       '  <label>국가·지역 <input id="s_country" value="' + esc(c.country) + '" placeholder="예: 필리핀"></label>' +
       '</div>' +
       '<p class="muted tiny" id="hint_city">' + (inf.isKnown ? '✔ 인식된 목적지: ' + esc(inf.label || inf.matched) + ' — 아래 [✨ 초안]을 누르면 이 목적지 데이터로 일정을 만듭니다.' : '등록되지 않은 도시도 기간·인원 규칙으로 초안을 만듭니다.') + '</p>' +
+      '<label>히어로 상단 문구 <input id="s_region" value="' + esc(c.region || '') + '" placeholder="예: 필리핀 · 비사야"></label>' +
+      '<label>히어로 제목 <input id="s_head" value="' + esc(c.headline || '') + '" placeholder="비우면 ‘세부 가는 날까지 디데이’"></label>' +
       '<div class="form2">' +
       '  <label>출발일 <input id="s_start" type="date" value="' + esc(c.start) + '"></label>' +
       '  <label>귀국일 <input id="s_end" type="date" value="' + esc(c.end) + '"></label>' +
@@ -1726,6 +1903,8 @@
     c.title = v('s_title') || c.title;
     c.city = v('s_city');
     c.country = v('s_country');
+    c.region = v('s_region');
+    c.headline = v('s_head');
     c.start = v('s_start') || c.start;
     c.end = v('s_end') || c.end;
     c.fromCode = v('s_from').toUpperCase();
@@ -1741,6 +1920,7 @@
       t.label = $('.tklabel', row).value.trim();
       t.pax = $('.tkpax', row).value.trim();
       t.date = $('.tkdate', row).value;
+      t.status = ($('.tkstat', row) ? $('.tkstat', row).value.trim() : (t.status || ''));
       t.note = $('.tknote', row).value.trim();
     });
     if (c.end < c.start) c.end = c.start;
@@ -1921,6 +2101,32 @@
       case 'rooms': openRooms(); break;
       case 'settings': openSettings(); break;
       case 'editmode': ui.edit = !ui.edit; render(); break;
+
+      /* ---- 지금의 기록: 항목 편집 ---- */
+      case 'recordedit': {
+        ui.recordEdit = !ui.recordEdit;
+        render();
+        if (!ui.recordEdit) toast('지금의 기록을 저장했어요', true);
+        break;
+      }
+      case 'recadd': {
+        S.record = S.record || [];
+        S.record.push({ k: 'r' + Date.now().toString(36), label: '새 항목', value: '' });
+        ui.recordEdit = true;
+        touch(); render();
+        var keys = $$('.reckeyin');
+        if (keys.length) { var lastKey = keys[keys.length - 1]; try { lastKey.focus(); lastKey.select(); } catch (e) { } }
+        break;
+      }
+      case 'recdel': {
+        var rk = t.getAttribute('data-k');
+        var row = (S.record || []).filter(function (x) { return x.k === rk; })[0];
+        if (!row) break;
+        if (!confirm('‘' + (row.label || '항목') + '’ 항목을 지울까요?')) break;
+        S.record = (S.record || []).filter(function (x) { return x.k !== rk; });
+        touch(); render();
+        break;
+      }
       case 'jumpnow': jumpToNow(); break;
       case 'openitem': {
         if (ui.edit) break;
@@ -1961,6 +2167,10 @@
 
       /* ---- 카드 · 개인 일정 ---- */
       case 'ticketdraw': openTicket(t.getAttribute('data-tk')); break;
+      case 'tkedit': openTicketEdit(t.getAttribute('data-tk')); break;
+      case 'tknew': ui.tkBack = ''; openTicketEdit(''); break;
+      case 'saveticket': saveTicketForm(t.getAttribute('data-tk'), t.getAttribute('data-new') === '1'); break;
+      case 'tkdelcard': deleteTicket(t.getAttribute('data-tk')); break;
       case 'drawerfilter': {
         ui.filter = 'ticket'; ui.filterTicket = id; ui.viewMode = 'cal'; ui.tab = 'guide';
         ui.back = null; saveView(); closeSheet(); render();
@@ -2259,15 +2469,18 @@
         h2.textContent = n + '박 ' + (n + 1) + '일';
       }
     }
-    if (t.matches('[data-recval]')) {
-      var k = t.getAttribute('data-recval');
-      var r = (S.record || []).filter(function (x) { return x.k === k; })[0];
-      if (r) { r.value = trimTxt(t.innerText); touch(); }
-    }
-    if (t.matches('[data-reclabel]')) {
-      var k2 = t.getAttribute('data-reclabel');
-      var r2 = (S.record || []).filter(function (x) { return x.k === k2; })[0];
-      if (r2) { r2.label = t.innerText.trim(); touch(); }
+    if (t.matches('[data-recval]') || t.matches('[data-reclabel]')) {
+      var isField = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA';
+      var raw = isField ? t.value : t.innerText;
+      if (t.matches('[data-recval]')) {
+        var k = t.getAttribute('data-recval');
+        var r = (S.record || []).filter(function (x) { return x.k === k; })[0];
+        if (r) { r.value = trimTxt(raw).replace(/^\s+/, ''); touch(); }
+      } else {
+        var k2 = t.getAttribute('data-reclabel');
+        var r2 = (S.record || []).filter(function (x) { return x.k === k2; })[0];
+        if (r2) { r2.label = String(raw || '').trim(); touch(); }
+      }
     }
     if (t.matches('[data-memo]')) { S.memo = trimTxt(t.innerText); touch(); }
   });
