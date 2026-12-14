@@ -384,3 +384,157 @@ a{color:inherit;}
   .lockcard input{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.16);}
   .lockerr{color:#ffb59f;}
 }
+
+/* ============================================================
+   달력 · 필터 · 카드/개인 일정 · 프로필 · 준비물 공동 목록
+   ============================================================ */
+
+/* ---------- 헤더 프로필 배지 ---------- */
+.mebadge{display:block;width:100%;max-width:720px;margin:7px auto 0;text-align:left;
+  padding:6px 10px;border-radius:10px;background:rgba(143,208,204,.14);color:#cdeeee;
+  font-size:11.5px;font-weight:800;letter-spacing:-.01em;}
+.mebadge:hover{background:rgba(143,208,204,.24);}
+.mebadge.empty{background:rgba(255,181,159,.16);color:#ffd3c4;}
+
+/* ---------- 보기 모드 · 필터 ---------- */
+.viewbar{display:flex;align-items:center;gap:8px;margin:10px 0 6px;}
+.vmodes{display:flex;gap:4px;background:rgba(0,0,0,.3);border-radius:12px;padding:3px;flex:1;min-width:0;}
+.vmode{flex:1;padding:8px 6px;border-radius:9px;font-size:12.5px;font-weight:800;color:#a9cfd2;white-space:nowrap;}
+.vmode.on{background:var(--paper);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.25);}
+.vcount{font-size:11px;font-weight:800;color:#8fd0cc;white-space:nowrap;}
+.filters{display:flex;gap:5px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;}
+.filters::-webkit-scrollbar{display:none;}
+.fchip{padding:7px 11px;border-radius:99px;font-size:11.5px;font-weight:800;white-space:nowrap;
+  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);color:#cfe8ea;}
+.fchip.on{background:var(--teal);color:#03222a;border-color:transparent;}
+.fadd{margin-left:auto;padding:7px 11px;border-radius:99px;font-size:11.5px;font-weight:800;white-space:nowrap;
+  background:rgba(201,149,68,.18);border:1px solid rgba(201,149,68,.4);color:#ffe2b0;}
+.subfilters{display:flex;gap:5px;overflow-x:auto;padding:0 0 8px;align-items:center;scrollbar-width:none;}
+.subfilters::-webkit-scrollbar{display:none;}
+.schip{padding:6px 10px;border-radius:99px;font-size:11px;font-weight:700;white-space:nowrap;
+  background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.22);color:#bcdde0;}
+.schip.on{background:rgba(87,194,182,.22);border-style:solid;border-color:rgba(87,194,182,.6);color:#c8f5ee;}
+.schip.add{color:#ffd9a8;}
+@media (prefers-color-scheme: dark){ .vmode.on{background:var(--paper2);color:var(--ink);} }
+
+/* ---------- 달력 ---------- */
+.calwrap{margin-top:2px;background:linear-gradient(180deg,var(--paper) 0%,var(--paper2) 100%);
+  border-radius:16px;padding:10px 10px 8px;box-shadow:var(--shadow);color:var(--ink);}
+.calhd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 2px 8px;}
+.calhd b{font-size:15px;font-weight:900;letter-spacing:-.01em;}
+.calnav{width:34px;height:32px;border-radius:10px;background:rgba(0,0,0,.09);border:1px solid rgba(0,0,0,.12);font-size:20px;line-height:1;font-weight:900;color:var(--ink);}
+.calnav:disabled{opacity:.28;}
+.callegend{display:flex;align-items:center;gap:10px;font-size:10.5px;color:var(--muted);padding:0 3px 6px;flex-wrap:wrap;}
+.callegend span{display:inline-flex;align-items:center;gap:4px;font-weight:700;}
+.callegend .lgcount{margin-left:auto;}
+.calstart{margin-left:auto;font-size:10.5px;font-weight:800;color:var(--teal);
+  background:rgba(15,107,107,.1);border-radius:99px;padding:3px 8px;}
+.caldow{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;padding:2px 0 4px;}
+.caldow span{text-align:center;font-size:10.5px;font-weight:800;color:var(--muted);}
+.caldow .sun{color:var(--coral);}
+.caldow .sat{color:#3b7bd4;}
+.calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;}
+.calcell{position:relative;min-height:46px;border-radius:9px;background:rgba(0,0,0,.035);
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;padding:4px 3px 3px;
+  border:1px solid transparent;color:var(--ink);}
+.calcell.blank{background:transparent;border:0;}
+.calcell.intrip{background:rgba(15,107,107,.08);}
+.calcell.has{background:rgba(226,96,63,.09);}
+.calcell.today{border-color:var(--coral);box-shadow:inset 0 0 0 1px var(--coral);}
+.calcell .cald{font-size:12px;font-weight:800;line-height:1;text-align:left;}
+.calcell.sun .cald{color:var(--coral);}
+.calcell.sat .cald{color:#3b7bd4;}
+.caln{position:absolute;top:3px;right:4px;font-size:9px;font-weight:900;color:var(--muted);}
+.caldots{display:flex;gap:2px;flex-wrap:wrap;margin-top:auto;}
+.cdot{width:6px;height:6px;border-radius:50%;display:inline-block;background:var(--muted);}
+.cdot.sc-common{background:var(--coral);}
+.cdot.sc-ticket{background:var(--teal);}
+.cdot.sc-member{background:var(--gold);}
+.calhint{margin:8px 2px 0;font-size:10.5px;color:var(--muted);line-height:1.45;}
+
+/* ---------- 일정 범위 배지 ---------- */
+.scopechip{display:inline-block;font-size:10px;font-weight:800;border-radius:99px;padding:2px 7px;
+  line-height:1.5;white-space:nowrap;}
+.scopechip.sc-common{background:rgba(226,96,63,.14);color:#a8391f;}
+.scopechip.sc-ticket{background:rgba(15,107,107,.14);color:#0b5a5a;}
+.scopechip.sc-member{background:rgba(201,149,68,.18);color:#8a5c15;}
+.cscope{margin-top:4px;}
+@media (prefers-color-scheme: dark){
+  .scopechip.sc-common{color:#ffb59f;}
+  .scopechip.sc-ticket{color:#8fe3d8;}
+  .scopechip.sc-member{color:#e0b46a;}
+}
+
+/* ---------- 그날 세부 일정 · 카드 서랍 ---------- */
+.dayhd{margin-bottom:6px;}
+.daylist{margin:2px 0 6px;}
+.dayrow{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:8px;align-items:center;
+  padding:8px 6px;border-bottom:1px solid rgba(0,0,0,.06);width:100%;text-align:left;}
+.dayrow:active{background:rgba(0,0,0,.04);}
+.drtime{font-family:ui-monospace,Menlo,monospace;font-size:12px;font-weight:800;color:var(--coral);}
+.drmain{min-width:0;display:flex;flex-direction:column;gap:2px;}
+.drmain b{font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.drloc{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.dract{display:flex;gap:3px;}
+.dract button{width:26px;height:26px;border-radius:8px;background:rgba(0,0,0,.05);font-size:11px;}
+.drawhd{margin-bottom:2px;}
+.drawmeta{font-size:11px;color:var(--muted);font-weight:700;margin-top:2px;}
+.drawlist{margin:4px 0 6px;}
+.memcard{background:rgba(0,0,0,.035);border-radius:12px;padding:9px 10px;margin:8px 0;}
+.memhd{display:flex;align-items:center;gap:6px;}
+.memhd b{font-size:13.5px;font-weight:800;}
+.memhd .ckx{margin-left:auto;}
+.sheet .spacelb{margin:6px 0 2px;}
+.sheet .spacelb input{padding:6px 8px;font-size:12px;}
+
+/* ---------- 티켓 카드(누르면 카드·개인 일정) ---------- */
+.ticket.tappable{cursor:pointer;}
+.tkhint{display:inline-flex;align-items:center;gap:4px;margin-top:8px;font-size:10.5px;font-weight:800;
+  color:var(--teal);background:rgba(15,107,107,.1);border-radius:8px;padding:3px 7px;}
+.tkmem{display:flex;flex-wrap:wrap;gap:4px;margin-top:7px;font-size:10px;color:var(--muted);align-items:center;}
+.tkmem span{background:rgba(0,0,0,.05);border-radius:99px;padding:1px 7px;font-weight:700;}
+
+/* ---------- 내 프로필 ---------- */
+.lbl{font-size:11px;font-weight:800;color:var(--muted);margin:12px 0 5px;}
+.tkpick{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+.tkpickc{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 10px;
+  border-radius:11px;background:rgba(0,0,0,.045);border:1px solid transparent;text-align:left;}
+.tkpickc b{font-size:12.5px;font-weight:800;}
+.tkpickc span{font-size:9.5px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;}
+.tkpickc i{font-style:normal;font-size:10px;color:var(--muted);}
+.tkpickc.on{background:rgba(15,107,107,.14);border-color:rgba(15,107,107,.45);}
+.memlist{display:flex;flex-direction:column;gap:4px;}
+.memrow{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;
+  background:rgba(0,0,0,.04);text-align:left;width:100%;}
+.memrow b{font-size:12.5px;}
+.memrow span{font-size:11px;color:var(--muted);}
+.memrow i{margin-left:auto;font-style:normal;font-size:10px;font-weight:900;color:var(--teal);}
+.memrow.on{background:rgba(15,107,107,.12);box-shadow:inset 0 0 0 1px rgba(15,107,107,.35);}
+.lme{font-style:normal;font-size:9.5px;font-weight:900;color:var(--teal);
+  background:rgba(15,107,107,.12);border-radius:99px;padding:1px 6px;margin-left:6px;}
+
+/* ---------- 준비물: 개인 · 공동 목록 ---------- */
+.lchips{display:flex;gap:5px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none;}
+.lchips::-webkit-scrollbar{display:none;}
+.lchip{white-space:nowrap;padding:7px 11px;border-radius:99px;font-size:11.5px;font-weight:800;
+  background:rgba(0,0,0,.05);color:var(--muted);border:1px solid rgba(0,0,0,.08);}
+.lchip.on{background:var(--teal);color:#03222a;border-color:transparent;}
+.listhd{background:rgba(0,0,0,.03);border-radius:12px;padding:10px 11px;margin-bottom:10px;}
+.lhrow{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
+.lhrow b{font-size:14px;font-weight:800;}
+.lbadge{font-size:10px;font-weight:800;border-radius:99px;padding:2px 7px;}
+.lbadge.personal{background:rgba(0,0,0,.06);color:var(--muted);}
+.lbadge.shared{background:rgba(15,107,107,.15);color:#0b5a5a;}
+@media (prefers-color-scheme: dark){ .lbadge.shared{color:#8fe3d8;} }
+.lhwho{margin:5px 0 0;font-size:11px;color:var(--muted);}
+.lhbtns{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;}
+.lhbtns .btn{padding:7px 10px;font-size:11.5px;}
+.invrow{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:11px;
+  background:rgba(0,0,0,.04);font-weight:600;}
+.invrow input{width:20px;height:20px;flex:0 0 auto;margin:0;transform:none;}
+.invrow .invmain{display:flex;flex-direction:column;gap:1px;min-width:0;}
+.invrow b{font-size:13px;}
+.invrow i{font-style:normal;font-size:10.5px;color:var(--muted);}
+.invrow em{font-style:normal;margin-left:auto;font-size:9.5px;font-weight:800;color:var(--teal);}
+.invrow.on{background:rgba(15,107,107,.1);}
+.sheet .invrow{margin:0 0 5px;display:flex;align-items:center;}

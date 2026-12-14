@@ -206,9 +206,33 @@
     if (!Array.isArray(doc.record) || !doc.record.length) doc.record = makeRecord([]);
     if (!Array.isArray(doc.schedule)) doc.schedule = [];
     if (!Array.isArray(doc.checklist) || !doc.checklist.length) doc.checklist = [{ id: 1, name: '나', data: TD.buildChecklist(cfg) }];
+    doc.checklist = doc.checklist.filter(function (l) { return l && typeof l === 'object'; }).map(function (l) {
+      l.data = l.data || {};
+      l.ownerId = String(l.ownerId || '');
+      l.sharedWith = Array.isArray(l.sharedWith) ? l.sharedWith.map(String) : [];
+      if (!l.name) l.name = '준비물';
+      return l;
+    });
+    if (!doc.checklist.length) doc.checklist = [{ id: 1, name: '나', data: TD.buildChecklist(cfg) }];
     if (!doc.archive) doc.archive = { memos: [] };
     if (!Array.isArray(doc.archive.memos)) doc.archive.memos = [];
     if (!doc.currentUser) doc.currentUser = doc.checklist[0].id;
+    // 구성원(이름·소속 카드·개인 공간 이름) — 예전 문서에는 없으므로 빈 목록으로 시작
+    if (!Array.isArray(doc.members)) doc.members = [];
+    doc.members = doc.members.filter(function (m) { return m && m.id && m.name; }).map(function (m) {
+      return {
+        id: String(m.id),
+        name: String(m.name).slice(0, 24),
+        ticketId: String(m.ticketId || ((cfg.tickets[0] || {}).id || '')),
+        personalSpaceName: String(m.personalSpaceName || '').slice(0, 24)
+      };
+    });
+    // 일정 범위: 기존 일정(scope 없음)은 공통 일정으로 자동 취급
+    doc.schedule.forEach(function (it) {
+      if (!it.scope) it.scope = 'common';
+      if (it.scope === 'ticket' && !it.ticketId) it.scope = 'common';
+      if (it.scope === 'member' && !it.memberId) it.scope = 'common';
+    });
     doc.v = 2;
     return doc;
   }
@@ -226,9 +250,18 @@
     calcAmount: '',
     calcDir: 'toKRW',
     chkCat: null,
+    chkList: null,
     archTab: 'memo',
-    loading: true
+    loading: true,
+    viewMode: 'cal',
+    filter: 'all',
+    filterTicket: '',
+    filterMember: '',
+    calMonth: '',
+    back: null,
+    askedMe: false
   };
+  loadView();
   var saveTimer = null, lastSent = '', serverState = 'unknown';
 
   /* ---------------- 방 잠금: 토큰 보관 ---------------- */
@@ -256,6 +289,129 @@
   function currentUser() {
     var u = (S.checklist || []).filter(function (x) { return x.id === S.currentUser; })[0];
     return u || (S.checklist || [])[0] || { id: 1, name: '나', data: {} };
+  }
+
+  /* ---------------- 구성원 · 일정 범위(공통·카드별·개인별) ---------------- */
+  function members() { return (S && S.members) || []; }
+  function ticketById(id) {
+    if (!id) return null;
+    return (cfg().tickets || []).filter(function (t) { return t.id === id; })[0] || null;
+  }
+  function memberById(id) {
+    if (!id) return null;
+    return members().filter(function (m) { return m.id === id; })[0] || null;
+  }
+  function membersOfTicket(tid) {
+    return members().filter(function (m) { return m.ticketId === tid; });
+  }
+  function meKey() { return 'cebu_me_' + tripId; }
+  function meId() { try { return localStorage.getItem(meKey()) || ''; } catch (e) { return ''; } }
+  function setMeId(id) { try { if (id) localStorage.setItem(meKey(), id); else localStorage.removeItem(meKey()); } catch (e) { } }
+  function me() { return memberById(meId()); }
+  function meLabel() {
+    var m = me();
+    if (!m) return '👤 내 이름·소속';
+    var t = ticketById(m.ticketId);
+    return '👤 ' + m.name + (t ? ' · ' + t.label : '');
+  }
+  function scopeOf(it) {
+    if (it && it.scope === 'ticket' && ticketById(it.ticketId)) return 'ticket';
+    if (it && it.scope === 'member' && memberById(it.memberId)) return 'member';
+    return 'common';
+  }
+  function scopeName(it) {
+    var s = scopeOf(it);
+    if (s === 'ticket') { var t = ticketById(it.ticketId); return t ? t.label : '카드'; }
+    if (s === 'member') { var m = memberById(it.memberId); return m ? (m.personalSpaceName || m.name) : '개인'; }
+    return '공통';
+  }
+  function scopeChip(it) {
+    var s = scopeOf(it);
+    var pre = s === 'common' ? '모두 함께' : s === 'ticket' ? '카드' : '개인';
+    return '<span class="scopechip sc-' + s + '">' + esc(pre) + (s === 'common' ? '' : ' · ' + esc(scopeName(it))) + '</span>';
+  }
+  function byDateTime(a, b) {
+    var ka = (a.date || '') + (a.time || ''), kb = (b.date || '') + (b.time || '');
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  }
+  function matchFilter(it) {
+    var s = scopeOf(it);
+    if (ui.filter === 'common') return s === 'common';
+    if (ui.filter === 'ticket') return s === 'ticket' && (!ui.filterTicket || it.ticketId === ui.filterTicket);
+    if (ui.filter === 'member') return s === 'member' && (!ui.filterMember || it.memberId === ui.filterMember);
+    return true;
+  }
+  function visibleItems() {
+    return (S.schedule || []).filter(matchFilter).slice().sort(byDateTime);
+  }
+  function ensureFilterTarget() {
+    if (ui.filter === 'ticket' && !ticketById(ui.filterTicket)) ui.filterTicket = ((cfg().tickets || [])[0] || {}).id || '';
+    if (ui.filter === 'member' && !memberById(ui.filterMember)) ui.filterMember = (me() || members()[0] || {}).id || '';
+  }
+
+  /* ---------------- 보기 모드 · 필터 기억 ---------------- */
+  function viewKey() { return 'cebu_view_' + tripId; }
+  function loadView() {
+    try {
+      var v = JSON.parse(localStorage.getItem(viewKey()) || '{}');
+      if (v.mode === 'tl' || v.mode === 'cal') ui.viewMode = v.mode;
+      if (['all', 'common', 'ticket', 'member'].indexOf(v.filter) >= 0) ui.filter = v.filter;
+      if (v.ticketId) ui.filterTicket = String(v.ticketId);
+      if (v.memberId) ui.filterMember = String(v.memberId);
+      if (v.calMonth) ui.calMonth = String(v.calMonth);
+    } catch (e) { }
+  }
+  function saveView() {
+    try {
+      localStorage.setItem(viewKey(), JSON.stringify({
+        mode: ui.viewMode, filter: ui.filter,
+        ticketId: ui.filterTicket, memberId: ui.filterMember, calMonth: ui.calMonth
+      }));
+    } catch (e) { }
+  }
+
+  /* ---------------- 준비물 목록(개인 · 공동) ---------------- */
+  function currentList() {
+    var L = (S && S.checklist) || [];
+    if (!L.length) return null;
+    var l = L.filter(function (x) { return String(x.id) === String(S.currentUser); })[0];
+    return l || L[0];
+  }
+  function listOwner(l) { return l && l.ownerId ? memberById(l.ownerId) : null; }
+  function listParticipants(l) {
+    var ids = [];
+    if (!l) return [];
+    if (l.ownerId) ids.push(l.ownerId);
+    (l.sharedWith || []).forEach(function (id) { if (ids.indexOf(id) < 0) ids.push(id); });
+    return ids.map(memberById).filter(Boolean);
+  }
+  function listShared(l) { return !!(l && l.sharedWith && l.sharedWith.length); }
+  function listBadge(l) {
+    if (!listShared(l)) return '<span class="lbadge personal">👤 개인</span>';
+    var p = listParticipants(l);
+    var owner = listOwner(l);
+    var base = owner ? owner.name : (p[0] ? p[0].name : l.name);
+    var others = Math.max(0, p.length - 1);
+    return '<span class="lbadge shared">👥 공동 · ' + esc(base) + (others ? ' 외 ' + others + '명' : '') + '</span>';
+  }
+  function listWho(l) {
+    var p = listParticipants(l);
+    if (!p.length) return '';
+    return p.map(function (m) { return m.name; }).join(', ');
+  }
+  function ensureMemberList(m) {
+    if (!m) return null;
+    S.checklist = S.checklist || [];
+    var l = S.checklist.filter(function (x) { return x.ownerId === m.id; })[0];
+    if (l) { if (l.name !== m.name) l.name = m.name; return l; }
+    // 예전 기본 목록('나')이 아직 주인이 없으면 그대로 물려받아 기존 항목을 지킨다
+    var legacy = S.checklist.filter(function (x) {
+      return !x.ownerId && !(x.sharedWith && x.sharedWith.length) && (x.name === '나' || x.name === m.name);
+    })[0];
+    if (legacy) { legacy.ownerId = m.id; legacy.name = m.name; return legacy; }
+    l = { id: Date.now() + Math.floor(Math.random() * 1000), name: m.name, ownerId: m.id, sharedWith: [], data: TD.buildChecklist(cfg()) };
+    S.checklist.push(l);
+    return l;
   }
 
   function docJSON() {
@@ -451,7 +607,7 @@
     var waitServer = knownLocked() && !getToken();
     if (!waitServer) {
       if (cached && cached.v === 2) { S = normalizeDoc(cached, tripId); fromCache = true; }
-      else { S = newDoc(tripId); }
+      else { S = normalizeDoc(newDoc(tripId), tripId); }
       ui.loading = false;
       render();
     }
@@ -489,11 +645,13 @@
         lastSent = JSON.stringify(doc);                  // 서버가 가진 내용
         if (doc.v !== 2) { cacheLocal(); save(true); }   // 예전 형식 → 새 형식 저장
         render();
+        setTimeout(maybeAskMe, 700);
       })
       .catch(function () {
-        if (!S) { S = newDoc(tripId); ui.loading = false; render(); }
+        if (!S) { S = normalizeDoc(newDoc(tripId), tripId); ui.loading = false; render(); }
         if (!fromCache && S) save(false);
         toast('서버에 연결하지 못했습니다 · 이 기기에만 표시', false);
+        setTimeout(maybeAskMe, 600);
       });
   }
 
@@ -574,6 +732,7 @@
       '    <button class="tab' + (ui.tab === 'dday' ? ' on' : '') + '" data-act="tab" data-tab="dday">✈️ 디데이 &amp; 현황</button>' +
       '    <button class="tab' + (ui.tab === 'guide' ? ' on' : '') + '" data-act="tab" data-tab="guide">🗓️ 여행 가이드 &amp; 일정</button>' +
       '  </nav>' +
+      '  <button class="mebadge' + (me() ? '' : ' empty') + '" data-act="me">' + esc(meLabel()) + '</button>' +
       '</header>';
   }
 
@@ -629,7 +788,12 @@
     var accent = t.accent === 'teal' ? 'var(--teal)' : t.accent === 'gold' ? 'var(--gold)' : 'var(--coral)';
     var from = t.fromLabel || t.fromCode || c.fromCode || '—';
     var to = t.toLabel || t.toCode || c.toCode || '—';
-    return '<article class="ticket" style="--accent:' + accent + '">' +
+    var mems = membersOfTicket(t.id);
+    var cardItems = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'ticket' && it.ticketId === t.id; }).length;
+    var memItems = (S.schedule || []).filter(function (it) {
+      return scopeOf(it) === 'member' && mems.some(function (m) { return m.id === it.memberId; });
+    }).length;
+    return '<article class="ticket tappable" style="--accent:' + accent + '" data-act="ticketdraw" data-tk="' + esc(t.id) + '" title="카드를 누르면 카드·개인 일정이 열립니다">' +
       '<div class="tk-main">' +
       '  <div class="who">' + esc(t.label || '티켓') + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') + '</div>' +
       '  <div class="dday"><span class="pre">' + pre + '</span><span class="num">' + num + '</span><span class="cap">' + esc(cap) + '</span></div>' +
@@ -637,6 +801,10 @@
       '    <svg viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 6 H98" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" fill="none"/><path d="M88 2 L96 6 L88 10" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>' +
       '    <span>' + esc(to) + '</span></div>' +
       (t.note ? '  <p class="meta">' + esc(t.note) + '</p>' : '') +
+      (mems.length
+        ? '  <div class="tkmem">👥 ' + mems.map(function (m) { return '<span>' + esc(m.name) + '</span>'; }).join('') + '</div>'
+        : '') +
+      '  <div class="tkhint">🎫 카드·개인 일정 ' + (cardItems + memItems ? '<b>' + (cardItems + memItems) + '</b>' : '열기') + '</div>' +
       '</div>' +
       '<div class="stub">' +
       '  <label>확정 출발일</label>' +
@@ -649,10 +817,11 @@
   /* ---- 탭 2 ---- */
   function viewGuide() {
     var c = cfg();
-    var items = S.schedule || [];
-    var list = items.map(function (it, i) { return cardHTML(it, i); }).join('');
-    var empty = items.length === 0;
-    var chk = checklistProgress(currentUser().data);
+    var all = S.schedule || [];
+    ensureFilterTarget();
+    var vis = visibleItems();
+    var isCal = ui.viewMode !== 'tl';
+    var chk = checklistProgress((currentList() || {}).data || {});
     var total = totalCostKRW();
     return '' +
       '<section class="view guide">' +
@@ -678,19 +847,161 @@
       '  </div>' +
 
       (cfg().generated ? '' : '<button class="hintbar" data-act="draft">✨ 목적지·날짜만 정하면 일정·준비물 초안을 만들어 드려요</button>') +
-      (empty ? '<div class="emptybox"><p>아직 일정이 없어요.</p><button class="btn primary" data-act="draft">✨ 목적지에 맞춰 일정 초안 만들기</button></div>' :
-        '<div class="tl">' +
-        '  <button class="tl-now" data-act="jumpnow">✈︎ 현재 일정으로</button>' +
-        '  <div class="tl-scroll">' +
-        '    <div class="tl-rail"></div>' +
-        '    <div class="tl-plane" id="plane">✈︎</div>' +
-        '    <div class="tl-list">' + list + '</div>' +
-        '    <div class="tl-end"><span>HOME</span></div>' +
-        '  </div>' +
-        '</div>') +
+
+      '  <div class="viewbar">' +
+      '    <div class="vmodes">' +
+      '      <button class="vmode' + (isCal ? ' on' : '') + '" data-act="viewmode" data-mode="cal">📅 달력</button>' +
+      '      <button class="vmode' + (!isCal ? ' on' : '') + '" data-act="viewmode" data-mode="tl">✈️ 타임라인</button>' +
+      '    </div>' +
+      '    <span class="vcount">' + vis.length + ' / ' + all.length + '개</span>' +
+      '  </div>' +
+      filterBarHTML() +
+
+      (all.length === 0
+        ? '<div class="emptybox"><p>아직 일정이 없어요.</p><button class="btn primary" data-act="draft">✨ 목적지에 맞춰 일정 초안 만들기</button></div>'
+        : (vis.length === 0
+          ? '<div class="emptybox"><p>이 조건에 맞는 일정이 없어요.</p><button class="btn ghost" data-act="filter" data-filter="all">전체 일정 보기</button></div>'
+          : (isCal ? calHTML() : timelineHTML(vis)))) +
 
       (ui.edit ? '<div class="editbar"><button class="btn primary wide" data-act="additem">＋ 일정 추가</button></div>' : '') +
       '</section>';
+  }
+
+  /* ---- 일정 필터 ---- */
+  function filterBarHTML() {
+    var tk = cfg().tickets || [];
+    var mems = members();
+    function seg(v, label) {
+      return '<button class="fchip' + (ui.filter === v ? ' on' : '') + '" data-act="filter" data-filter="' + v + '">' + label + '</button>';
+    }
+    var h = '<div class="filters">' + seg('all', '전체') + seg('common', '공통만') + seg('ticket', '카드별') + seg('member', '개인별') +
+      '<button class="fadd" data-act="additem">＋ 일정</button></div>';
+    if (ui.filter === 'ticket') {
+      h += '<div class="subfilters">' + tk.map(function (t) {
+        return '<button class="schip' + (ui.filterTicket === t.id ? ' on' : '') + '" data-act="pickticket" data-id="' + esc(t.id) + '">' + esc(t.label) + '</button>';
+      }).join('') + '</div>';
+    } else if (ui.filter === 'member') {
+      h += '<div class="subfilters">' + (mems.length ? mems.map(function (m) {
+        var t = ticketById(m.ticketId);
+        return '<button class="schip' + (ui.filterMember === m.id ? ' on' : '') + '" data-act="pickmember" data-id="' + esc(m.id) + '">' + esc(m.name) + (t ? ' · ' + esc(t.label) : '') + '</button>';
+      }).join('') : '<span class="muted small">아직 등록된 구성원이 없어요. 아래에서 이름·소속을 정해 주세요.</span>') +
+        '<button class="schip add" data-act="me">＋ 구성원</button></div>';
+    }
+    return h;
+  }
+
+  /* ---- 타임라인 ---- */
+  function timelineHTML(vis) {
+    return '<div class="tl">' +
+      '  <button class="tl-now" data-act="jumpnow">✈︎ 현재 일정으로</button>' +
+      '  <div class="tl-scroll">' +
+      '    <div class="tl-rail"></div>' +
+      '    <div class="tl-plane" id="plane">✈︎</div>' +
+      '    <div class="tl-list">' + vis.map(function (it, i) { return cardHTML(it, i); }).join('') + '</div>' +
+      '    <div class="tl-end"><span>HOME</span></div>' +
+      '  </div>' +
+      '</div>';
+  }
+
+  /* ---- 달력 (여행 기간 앞뒤 1개월) ---- */
+  function monthKey(s) { return String(s || '').slice(0, 7); }
+  function monthShift(mk, n) {
+    var y = Number(mk.slice(0, 4)), m = Number(mk.slice(5, 7)) - 1 + n;
+    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    return y + '-' + pad2(m + 1);
+  }
+  function tripRange() {
+    var ds = [];
+    (S.schedule || []).forEach(function (it) { if (it.date) ds.push(it.date); });
+    (cfg().tickets || []).forEach(function (t) { if (t.date) ds.push(t.date); });
+    if (cfg().start) ds.push(cfg().start);
+    if (cfg().end) ds.push(cfg().end);
+    ds.sort();
+    return { min: ds[0] || todayStr(), max: ds[ds.length - 1] || todayStr() };
+  }
+  function calBounds() {
+    var r = tripRange();
+    return { min: monthShift(monthKey(r.min), -1), max: monthShift(monthKey(r.max), 1) };
+  }
+  function calHTML() {
+    var b = calBounds();
+    var startMk = monthKey(cfg().start);
+    if (!ui.calMonth) ui.calMonth = startMk;
+    if (ui.calMonth < b.min) ui.calMonth = b.min;
+    if (ui.calMonth > b.max) ui.calMonth = b.max;
+    var mk = ui.calMonth;
+    var y = Number(mk.slice(0, 4)), m = Number(mk.slice(5, 7));
+    var lead = new Date(y, m - 1, 1).getDay();
+    var daysInMonth = new Date(y, m, 0).getDate();
+    var items = visibleItems();
+    var byDate = {};
+    items.forEach(function (it) { if (it.date) (byDate[it.date] = byDate[it.date] || []).push(it); });
+    var tri = tripRange();
+    var cells = [];
+    for (var i = 0; i < lead; i++) cells.push('<div class="calcell blank"></div>');
+    for (var d = 1; d <= daysInMonth; d++) {
+      var ds = y + '-' + pad2(m) + '-' + pad2(d);
+      var evs = byDate[ds] || [];
+      var dow = new Date(y, m - 1, d).getDay();
+      var inTrip = ds >= tri.min && ds <= tri.max;
+      var dots = evs.slice(0, 4).map(function (it) { return '<i class="cdot sc-' + scopeOf(it) + '"></i>'; }).join('');
+      cells.push('<button class="calcell' + (inTrip ? ' intrip' : '') + (ds === todayStr() ? ' today' : '') +
+        (dow === 0 ? ' sun' : dow === 6 ? ' sat' : '') + (evs.length ? ' has' : '') +
+        '" data-act="calday" data-date="' + ds + '">' +
+        '<span class="cald">' + d + '</span>' +
+        (evs.length ? '<span class="caln">' + evs.length + '</span>' : '') +
+        '<span class="caldots">' + dots + '</span>' +
+        '</button>');
+    }
+    while (cells.length % 7 !== 0) cells.push('<div class="calcell blank"></div>');
+    var dowNames = ['일', '월', '화', '수', '목', '금', '토'].map(function (n, i) {
+      return '<span class="' + (i === 0 ? 'sun' : i === 6 ? 'sat' : '') + '">' + n + '</span>';
+    }).join('');
+    return '<div class="calwrap">' +
+      '<div class="calhd">' +
+      '  <button class="calnav" data-act="calnav" data-dir="-1"' + (mk > b.min ? '' : ' disabled') + '>‹</button>' +
+      '  <b>' + y + '년 ' + m + '월</b>' +
+      '  <button class="calnav" data-act="calnav" data-dir="1"' + (mk < b.max ? '' : ' disabled') + '>›</button>' +
+      '</div>' +
+      '<div class="callegend">' +
+      '  <span><i class="cdot sc-common"></i>공통</span><span><i class="cdot sc-ticket"></i>카드별</span><span><i class="cdot sc-member"></i>개인별</span>' +
+      (mk !== startMk ? '<button class="calstart" data-act="calstart">여행 시작 ' + esc(TD.prettyDate(cfg().start).slice(0, 7)) + '</button>' : '<span class="lgcount">' + items.length + '개 일정</span>') +
+      '</div>' +
+      '<div class="caldow">' + dowNames + '</div>' +
+      '<div class="calgrid">' + cells.join('') + '</div>' +
+      '<p class="calhint">날짜를 누르면 그날 일정이 열립니다 · 여행 기간 ' + esc(TD.prettyDate(tri.min)) + ' ~ ' + esc(TD.prettyDate(tri.max)) + '</p>' +
+      '</div>';
+  }
+
+  /* ---- 그날 세부 일정 ---- */
+  function openDay(date) {
+    var items = visibleItems().filter(function (it) { return it.date === date; });
+    var allDay = (S.schedule || []).filter(function (it) { return it.date === date; });
+    ui.back = { type: 'day', date: date };
+    var rows = items.map(function (it) {
+      return dayRowHTML(it, true);
+    }).join('');
+    var body = '' +
+      '<div class="dayhd"><p class="muted small" style="margin:0">' + esc(TD.prettyDate(date)) + ' · ' + items.length + '개' +
+      (ui.filter !== 'all' ? ' (필터: ' + esc(ui.filter === 'common' ? '공통' : ui.filter === 'ticket' ? '카드별' : '개인별') + ')' : '') + '</p></div>' +
+      (items.length ? '<div class="daylist">' + rows + '</div>' : '<p class="muted small">이 날은 아직 일정이 없습니다.' + (allDay.length ? ' (다른 범위 일정 ' + allDay.length + '개 — 필터를 ‘전체’로 바꾸면 보입니다)' : '') + '</p>') +
+      '<p class="muted tiny">시간·제목을 누르면 상세가 열리고, ✏️는 수정, ▶는 유튜브, 💰는 지출 기록입니다.</p>';
+    openSheet('📅 ' + TD.prettyDate(date), body,
+      '<button class="btn ghost" data-act="additemday" data-date="' + esc(date) + '">＋ 이 날 일정 추가</button>' +
+      '<button class="btn primary" data-act="close">닫기</button>');
+  }
+  function dayRowHTML(it, withScope) {
+    return '<div class="dayrow" data-act="openitem" data-id="' + esc(it.id) + '" data-src="day">' +
+      '<div class="drtime"><b>' + esc(it.time || '—') + '</b></div>' +
+      '<div class="drmain"><b>' + esc(it.title || '(제목 없음)') + '</b>' +
+      (withScope ? ' ' + scopeChip(it) : '') +
+      (it.location ? '<span class="drloc">📍 ' + esc(it.location) + '</span>' : '') + '</div>' +
+      '<div class="dract">' +
+      '  <button data-act="edititem" data-id="' + esc(it.id) + '" title="수정">✏️</button>' +
+      '  <button data-act="yt" data-id="' + esc(it.id) + '" title="유튜브">▶</button>' +
+      '  <button data-act="expense" data-id="' + esc(it.id) + '" title="지출">💰</button>' +
+      '  <button data-act="delitem" data-id="' + esc(it.id) + '" title="삭제">🗑</button>' +
+      '</div></div>';
   }
 
   function calcOut() {
@@ -708,6 +1019,7 @@
       '  <div class="cday"><b>' + esc(it.day || '') + '</b><span>' + esc((it.date || '').replace(/-/g, '.')) + '</span>' + (active ? '<span class="nowtag">NOW</span>' : '') + '</div>' +
       '  <div class="ctime">' + esc(it.time || '') + '</div>' +
       '  <h3>' + esc(it.title || '(제목 없음)') + '</h3>' +
+      '  <div class="cscope">' + scopeChip(it) + '</div>' +
       (it.location ? '<p class="cloc">📍 ' + esc(it.location) + '</p>' : '') +
       (cost > 0 ? '<span class="ccost">' + won(cost) + '</span>' : '') +
       (ui.edit ? '<div class="cedit"><button data-act="edititem" data-id="' + esc(it.id) + '">수정</button><button data-act="delitem" data-id="' + esc(it.id) + '">삭제</button></div>' : '') +
@@ -749,7 +1061,7 @@
   function jumpToNow() {
     var sc = $('.tl-scroll');
     if (!sc) return;
-    var items = S.schedule || [];
+    var items = visibleItems();
     var now = new Date();
     var best = 0, bestDiff = 1e15;
     items.forEach(function (it, i) {
@@ -813,7 +1125,7 @@
     var cost = itemCostKRW(it);
     var body = '' +
       '<div class="dhead"><div class="dmeta">' + esc(it.day || '') + ' · ' + esc(TD.prettyDate(it.date || c.start)) + ' ' + esc(it.time || '') + '</div>' +
-      '<h3>' + esc(it.title || '') + '</h3></div>' +
+      '<h3>' + esc(it.title || '') + '</h3>' + scopeChip(it) + '</div>' +
       (it.location ? '<a class="locline" target="_blank" rel="noopener" href="' + esc(TD.mapSearch(c.city || c.title, it.location)) + '">📍 ' + esc(it.location) + '<span>지도</span></a>' : '') +
       (it.description ? '<p class="desc">' + esc(it.description) + '</p>' : '') +
       (it.guideTitle || it.guideContent ? '<div class="tipbox"><b>💡 ' + esc(it.guideTitle || '가이드') + '</b><p>' + esc(it.guideContent || '') + '</p></div>' : '') +
@@ -830,13 +1142,39 @@
     openSheet(it.day + ' 일정', body, foot);
   }
 
-  function openItemEdit(id) {
+  function dayLabelFor(date) {
+    if (!date) return '';
+    var d = TD.daysBetween(cfg().start, date);
+    if (d === 0) return 'Day 1';
+    if (d > 0) return 'Day ' + (d + 1);
+    if (d === -1) return 'D-Day';
+    return 'D' + d;
+  }
+
+  function openItemEdit(id, defaults) {
     var it = (S.schedule || []).filter(function (x) { return x.id === id; })[0];
     var isNew = !it;
+    defaults = defaults || {};
     if (isNew) {
-      it = { id: TD.id('s'), day: 'Day ' + Math.max(1, nights() + 1), date: cfg().start, time: '10:00', title: '', location: '', description: '', details: [], guideTitle: '', guideContent: '', expenses: [] };
+      var d0 = defaults.date || cfg().start;
+      it = {
+        id: TD.id('s'), day: dayLabelFor(d0), date: d0, time: '10:00', title: '', location: '',
+        description: '', details: [], guideTitle: '', guideContent: '', expenses: [],
+        scope: defaults.scope || 'common', ticketId: defaults.ticketId || '', memberId: defaults.memberId || ''
+      };
     }
+    var sc = it.scope || 'common';
+    var opts = '<option value="common"' + (sc === 'common' ? ' selected' : '') + '>공통 일정 · 모두 함께</option>';
+    (cfg().tickets || []).forEach(function (t) {
+      opts += '<option value="ticket|' + esc(t.id) + '"' + (sc === 'ticket' && it.ticketId === t.id ? ' selected' : '') + '>카드별 · ' + esc(t.label) + '</option>';
+    });
+    members().forEach(function (m) {
+      var tk = ticketById(m.ticketId);
+      opts += '<option value="member|' + esc(m.id) + '"' + (sc === 'member' && it.memberId === m.id ? ' selected' : '') + '>개인별 · ' + esc(m.name) + (tk ? ' (' + esc(tk.label) + ')' : '') + '</option>';
+    });
     var body = '' +
+      '<label>일정 범위 <select id="f_scope">' + opts + '</select></label>' +
+      (members().length ? '' : '<p class="muted tiny">개인별 일정을 만들려면 먼저 오른쪽 위 프로필 배지를 눌러 이름·소속을 정해 주세요.</p>') +
       '<div class="form2">' +
       '  <label>구분 <input id="f_day" value="' + esc(it.day) + '" placeholder="Day 1"></label>' +
       '  <label>날짜 <input id="f_date" type="date" value="' + esc(it.date) + '"></label>' +
@@ -849,11 +1187,15 @@
       '<label>가이드 제목 <input id="f_gt" value="' + esc(it.guideTitle) + '"></label>' +
       '<label>가이드 내용 <textarea id="f_gc" rows="3">' + esc(it.guideContent) + '</textarea></label>';
     openSheet(isNew ? '일정 추가' : '일정 수정', body,
-      '<button class="btn ghost" data-act="close">취소</button><button class="btn primary" data-act="saveitem" data-id="' + esc(it.id) + '" data-new="' + (isNew ? '1' : '') + '">저장</button>');
+      '<button class="btn ghost" data-act="cancelitem">취소</button><button class="btn primary" data-act="saveitem" data-id="' + esc(it.id) + '" data-new="' + (isNew ? '1' : '') + '">저장</button>');
   }
 
   function saveItemForm(id, isNew) {
     var it = (S.schedule || []).filter(function (x) { return x.id === id; })[0];
+    var sel = $('#f_scope') ? $('#f_scope').value : 'common';
+    var parts = String(sel).split('|');
+    var scope = parts[0] || 'common';
+    var sid = parts[1] || '';
     var data = {
       day: $('#f_day').value.trim(),
       date: $('#f_date').value,
@@ -863,24 +1205,132 @@
       description: $('#f_desc').value.trim(),
       details: $('#f_details').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean),
       guideTitle: $('#f_gt').value.trim(),
-      guideContent: $('#f_gc').value.trim()
+      guideContent: $('#f_gc').value.trim(),
+      scope: scope === 'ticket' && sid ? 'ticket' : scope === 'member' && sid ? 'member' : 'common',
+      ticketId: scope === 'ticket' ? sid : '',
+      memberId: scope === 'member' ? sid : ''
     };
     if (!it) {
       it = { id: id, expenses: [] };
       S.schedule.push(it);
-      S.schedule.sort(function (a, b) {
-        var ka = (a.date || '') + (a.time || ''), kb = (b.date || '') + (b.time || '');
-        return ka < kb ? -1 : ka > kb ? 1 : 0;
-      });
+      S.schedule.sort(byDateTime);
     }
     Object.keys(data).forEach(function (k) { it[k] = data[k]; });
-    touch(); closeSheet(); render(); toast('일정을 저장했어요', true);
+    touch(); render(); backTo();
+    toast('일정을 저장했어요 · ' + (scopeName(it)), true);
+  }
+
+  function backTo() {
+    var b = ui.back;
+    closeSheet();
+    if (b && b.type === 'day') openDay(b.date);
+    else if (b && b.type === 'ticket') openTicket(b.id);
   }
 
   function deleteItem(id) {
     if (!confirm('이 일정을 삭제할까요?')) return;
     S.schedule = (S.schedule || []).filter(function (x) { return x.id !== id; });
+    touch(); render(); backTo();
+  }
+
+  /* ---- 티켓(카드) 전용 일정 서랍 ---- */
+  function openTicket(tid) {
+    var t = ticketById(tid);
+    if (!t) return;
+    var c = cfg();
+    ui.back = { type: 'ticket', id: tid };
+    var n = ddayOf(t.date || c.start);
+    var cd = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'ticket' && it.ticketId === tid; }).sort(byDateTime);
+    var mems = membersOfTicket(tid);
+    function rows(list) {
+      if (!list.length) return '<p class="muted small" style="margin:2px 0 6px">아직 일정이 없습니다.</p>';
+      return '<div class="drawlist">' + list.map(function (it) { return dayRowHTML(it, false); }).join('') + '</div>';
+    }
+    var body = '' +
+      '<div class="drawhd">' +
+      '  <div class="who">' + esc(t.label) + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') + '</div>' +
+      '  <div class="drawmeta">' + esc(t.fromLabel || t.fromCode || c.fromCode || '—') + ' → ' + esc(t.toLabel || t.toCode || c.toCode || '—') +
+      ' · ' + esc(TD.prettyDate(t.date || c.start)) + (n === null ? '' : ' · ' + (n > 0 ? 'D-' + n : n === 0 ? 'D-DAY' : 'D+' + (-n))) + '</div>' +
+      '</div>' +
+      '<h4 class="sect">카드 일정 · ' + esc(t.label) + ' 전체</h4>' +
+      rows(cd) +
+      '<button class="btn ghost wide" data-act="addticketitem" data-id="' + esc(tid) + '">＋ ' + esc(t.label) + ' 카드 일정 추가</button>' +
+      '<h4 class="sect">개인별 일정 · 구성원</h4>' +
+      (mems.length ? mems.map(function (m) {
+        var mi = (S.schedule || []).filter(function (it) { return scopeOf(it) === 'member' && it.memberId === m.id; }).sort(byDateTime);
+        return '<div class="memcard">' +
+          '<div class="memhd"><b>' + esc(m.name) + '</b>' + (m.id === meId() ? '<i class="lme">나</i>' : '') +
+          '<button class="ckx del" data-act="delmember" data-id="' + esc(m.id) + '" title="구성원 삭제">✕</button></div>' +
+          '<label class="spacelb">개인 공간 이름 <input class="msp" data-msp="' + esc(m.id) + '" value="' + esc(m.personalSpaceName || '') + '" placeholder="예: ' + esc(m.name) + '의 일정" maxlength="20"></label>' +
+          rows(mi) +
+          '<button class="btn ghost wide" data-act="addmemberitem" data-id="' + esc(m.id) + '">＋ ' + esc(m.name) + ' 개인 일정 추가</button>' +
+          '</div>';
+      }).join('') : '<p class="muted small">이 카드에 속한 구성원이 아직 없습니다. 아래에서 구성원을 추가하거나, 헤더의 👤 배지에서 내 소속을 골라 주세요.</p>') +
+      '<div class="addrow"><input id="newmem" placeholder="구성원 이름 (예: 혜진)" maxlength="20"><button class="btn primary" data-act="addmember" data-id="' + esc(tid) + '">＋ 구성원</button></div>' +
+      '<p class="muted tiny">여기서 만든 카드·개인 일정은 <b>여행 가이드 &amp; 일정</b> 달력·타임라인에 그대로 나타납니다.</p>';
+    openSheet('🎫 ' + t.label + ' · 카드 & 개인 일정', body,
+      '<button class="btn ghost" data-act="drawerfilter" data-id="' + esc(tid) + '">📅 달력에서 보기</button>' +
+      '<button class="btn primary" data-act="close">닫기</button>');
+  }
+
+  /* ---- 내 프로필 (이름 · 소속 카드) ---- */
+  function openMe(firstTime) {
+    var m = me();
+    var tickets = cfg().tickets || [];
+    var selT = m ? m.ticketId : ((ui.meTicket && ticketById(ui.meTicket)) ? ui.meTicket : ((tickets[0] || {}).id || ''));
+    ui.meTicket = selT;
+    var others = members();
+    var body = '' +
+      (firstTime ? '<p class="muted small">이 방에서 나를 알아볼 이름과 소속 카드를 정해 주세요. 헤더의 👤 배지를 누르면 언제든 바꿀 수 있어요.</p>' : '') +
+      '<label>내 이름 (닉네임) <input id="me_name" value="' + esc(m ? m.name : '') + '" placeholder="예: 용운" maxlength="20" autocomplete="nickname"></label>' +
+      '<p class="lbl">소속 카드</p>' +
+      '<div class="tkpick">' + tickets.map(function (t) {
+        return '<button class="tkpickc' + (t.id === selT ? ' on' : '') + '" data-act="mepick" data-id="' + esc(t.id) + '"><b>' + esc(t.label) + '</b><span>' + esc(t.pax || '') + '</span><i>' + esc(TD.prettyDate(t.date || cfg().start).slice(0, 10)) + '</i></button>';
+      }).join('') + '</div>' +
+      '<input type="hidden" id="me_ticket" value="' + esc(selT) + '">' +
+      '<label>개인 공간 이름 (선택) <input id="me_space" value="' + esc(m ? (m.personalSpaceName || '') : '') + '" placeholder="예: 용운의 일정" maxlength="20"></label>' +
+      (others.length ? '<p class="lbl">이 방의 구성원 (' + others.length + '명)</p><div class="memlist">' + others.map(function (x) {
+        var tk = ticketById(x.ticketId);
+        return '<button class="memrow' + (m && x.id === m.id ? ' on' : '') + '" data-act="pickme" data-id="' + esc(x.id) + '">' +
+          '<b>' + esc(x.name) + '</b><span>' + esc(tk ? tk.label : '') + (x.personalSpaceName ? ' · ' + esc(x.personalSpaceName) : '') + '</span>' +
+          (m && x.id === m.id ? '<i>나</i>' : '') + '</button>';
+      }).join('') + '</div>' : '') +
+      '<p class="muted tiny">이름·소속은 이 방을 함께 보는 모든 사람에게 공유됩니다. 내 선택은 이 기기에만 기억됩니다.</p>';
+    openSheet(firstTime ? '👤 이름과 소속을 선택해 주세요' : '👤 내 프로필', body,
+      '<button class="btn ghost" data-act="' + (firstTime ? 'meskip' : 'close') + '">' + (firstTime ? '건너뛰기' : '닫기') + '</button>' +
+      '<button class="btn primary" data-act="saveme">저장</button>');
+  }
+
+  function saveMe() {
+    var clean = function (v, n) { return String(v || '').replace(/[<>]/g, '').trim().slice(0, n || 20); };
+    var name = clean($('#me_name') ? $('#me_name').value : '');
+    var tid = ($('#me_ticket') ? $('#me_ticket').value : '');
+    var space = clean($('#me_space') ? $('#me_space').value : '');
+    if (!name) { toast('이름을 입력하세요', false); return; }
+    if (!tid || !ticketById(tid)) { toast('소속 카드를 골라 주세요', false); return; }
+    S.members = S.members || [];
+    var m = me();
+    if (!m) {
+      m = { id: TD.id('u'), name: name, ticketId: tid, personalSpaceName: space };
+      S.members.push(m);
+      setMeId(m.id);
+    } else {
+      m.name = name; m.ticketId = tid; m.personalSpaceName = space;
+    }
+    var list = ensureMemberList(m);
+    if (list) S.currentUser = list.id;
     touch(); closeSheet(); render();
+    toast('프로필 저장 · ' + name + ' · ' + ((ticketById(tid) || {}).label || ''), true);
+  }
+
+  function maybeAskMe() {
+    if (ui.askedMe || meId() || auth.locked || $('#lockwrap') || $('#cg_invite')) return;
+    try { if (localStorage.getItem('cebu_me_skip_' + tripId) === '1') return; } catch (e) { }
+    if (!S || !S.cfg) return;
+    var md = $('#modal');
+    if (md && md.classList.contains('open')) return;
+    ui.askedMe = true;
+    openMe(true);
   }
 
   /* ---- 지출 ---- */
@@ -974,10 +1424,14 @@
     download('가계부_' + tripId + '_' + todayStr() + '.csv', lines.join('\n'), 'text/csv');
   }
 
-  /* ---- 준비물 ---- */
+  /* ---- 준비물 (개인 목록 · 공동 작성) ---- */
   function openChecklist() {
-    var u = currentUser();
-    var data = u.data || {};
+    S.checklist = S.checklist || [];
+    if (!S.checklist.length) S.checklist.push({ id: 1, name: '나', ownerId: '', sharedWith: [], data: TD.buildChecklist(cfg()) });
+    var cur = currentList();
+    if (!cur) cur = S.checklist[0];
+    S.currentUser = cur.id;
+    var data = cur.data || {};
     var cats = Object.keys(data);
     if (!ui.chkCat || cats.indexOf(ui.chkCat) < 0) ui.chkCat = cats[0] || '기타';
     var prog = checklistProgress(data);
@@ -985,9 +1439,12 @@
       var p = checklistProgress((function () { var o = {}; o[cat] = data[cat]; return o; })());
       return p.pct;
     };
-    var users = (S.checklist || []).map(function (x) {
-      return '<button class="uchip' + (x.id === S.currentUser ? ' on' : '') + '" data-act="chkuser" data-id="' + esc(x.id) + '">' + esc(x.name) + '</button>';
+    var chips = S.checklist.map(function (l) {
+      return '<button class="lchip' + (String(l.id) === String(cur.id) ? ' on' : '') + '" data-act="chklist" data-id="' + esc(l.id) + '">' +
+        (listShared(l) ? '👥 ' : '👤 ') + esc(l.name) + '</button>';
     }).join('');
+    var who = listShared(cur) ? listWho(cur) : '';
+    var mine = !!meId() && ((cur.ownerId && cur.ownerId === meId()) || (cur.sharedWith || []).indexOf(meId()) >= 0);
     var items = (data[ui.chkCat] || []).map(function (it) {
       return '<div class="ckitem' + (it.checked ? ' done' : '') + (it.excluded ? ' skip' : '') + '">' +
         '<button class="ckbox" data-act="chktoggle" data-cat="' + esc(ui.chkCat) + '" data-id="' + esc(it.id) + '">' + (it.checked ? '✓' : '') + '</button>' +
@@ -998,10 +1455,15 @@
         '</div>';
     }).join('');
     var body = '' +
-      '<div class="users">' + users +
-      '<button class="uchip add" data-act="chkuseradd">＋</button>' +
-      '<button class="uchip ghost" data-act="chkuserrename">이름 변경</button>' +
-      ((S.checklist || []).length > 1 ? '<button class="uchip ghost" data-act="chkuserdel">삭제</button>' : '') +
+      '<div class="lchips">' + chips + '</div>' +
+      '<div class="listhd">' +
+      '  <div class="lhrow"><b>' + esc(cur.name) + '</b>' + listBadge(cur) + (mine ? '<em class="lme">내 목록</em>' : '') + '</div>' +
+      (who ? '  <p class="lhwho">👥 함께 작성: ' + esc(who) + '</p>' : '  <p class="lhwho muted">나만 보는 목록입니다. 구성원을 초대하면 함께 고칠 수 있어요.</p>') +
+      '  <div class="lhbtns">' +
+      '    <button class="btn ghost" data-act="listshare" data-id="' + esc(cur.id) + '">' + (listShared(cur) ? '👥 공동 작성자 관리' : '👥 구성원 초대 / 공동 작성') + '</button>' +
+      '    <button class="btn ghost" data-act="chkuserrename">목록 이름 변경</button>' +
+      (S.checklist.length > 1 ? '    <button class="btn danger" data-act="chklistdel" data-id="' + esc(cur.id) + '">목록 삭제</button>' : '') +
+      '  </div>' +
       '</div>' +
       '<div class="prog"><div class="bar"><i style="width:' + prog.pct + '%"></i></div><span>' + prog.done + ' / ' + prog.total + ' · ' + prog.pct + '%</span></div>' +
       '<div class="cats">' + cats.map(function (cat) {
@@ -1009,13 +1471,59 @@
       }).join('') + '</div>' +
       '<div class="cklist">' + (items || '<p class="muted small">항목이 없습니다.</p>') + '</div>' +
       '<div class="addrow"><input id="cknew" placeholder="준비물 추가 (예: 우산)"><input id="cknewcount" placeholder="수량" class="w10"><button class="btn primary" data-act="chkadd" data-cat="' + esc(ui.chkCat) + '">추가</button></div>' +
-      '<p class="muted small">사람별로 체크리스트를 따로 관리할 수 있어요. 체크 상태는 서버에 저장되어 함께 보는 사람에게도 보입니다.</p>';
-    openSheet('준비물 체크 · ' + u.name, body, '<button class="btn primary" data-act="close">닫기</button>');
+      '<div class="addrow"><input id="newlist" placeholder="새 준비물 목록 이름 (예: 아이 가방)"><button class="btn primary" data-act="listadd">＋ 새 목록</button></div>' +
+      '<p class="muted small">목록은 <b>👤 개인</b>과 <b>👥 공동</b>으로 나뉩니다. 공동 목록은 초대한 구성원 모두가 함께 보고 항목을 추가·수정·체크할 수 있으며, 변경은 서버에 저장되어 모든 기기에 보입니다.</p>';
+    openSheet('🎒 준비물 · ' + cur.name, body, '<button class="btn primary" data-act="close">닫기</button>');
   }
+
+  /* ---- 구성원 초대 → 공동 준비물 목록 ---- */
+  function openListInvite(lid) {
+    var l = (S.checklist || []).filter(function (x) { return String(x.id) === String(lid); })[0];
+    if (!l) return;
+    var mems = members();
+    if (!mems.length) {
+      openSheet('👥 구성원 초대',
+        '<p class="muted small">아직 이 방에 구성원이 없습니다. 먼저 이름과 소속 카드를 정한 구성원이 있어야 초대할 수 있어요.</p>' +
+        '<p class="muted tiny">오른쪽 위 프로필 배지(👤)를 누르면 이름·소속을 정할 수 있고, 디데이 탭의 카드를 눌러 구성원을 추가할 수도 있습니다.</p>',
+        '<button class="btn ghost" data-act="close">닫기</button><button class="btn primary" data-act="me">＋ 이름·소속 정하기</button>');
+      return;
+    }
+    ui.inviteList = l.id;
+    var sel = (l.sharedWith || []).slice();
+    var rows = mems.map(function (m) {
+      var t = ticketById(m.ticketId);
+      var isOwner = l.ownerId && m.id === l.ownerId;
+      var on = isOwner || sel.indexOf(m.id) >= 0;
+      return '<label class="invrow' + (on ? ' on' : '') + '">' +
+        '<input type="checkbox" data-inv="' + esc(m.id) + '"' + (on ? ' checked' : '') + (isOwner ? ' disabled' : '') + '>' +
+        '<span class="invmain"><b>' + esc(m.name) + '</b><i>' + esc(t ? t.label : '소속 없음') + (m.personalSpaceName ? ' · ' + esc(m.personalSpaceName) : '') + '</i></span>' +
+        (isOwner ? '<em>만든 사람</em>' : '') +
+        '</label>';
+    }).join('');
+    var body = '' +
+      '<p class="muted small">이 준비물 목록을 함께 작성할 구성원을 골라 주세요. 초대된 구성원은 같은 목록을 함께 보고 항목을 추가·수정·체크·제외할 수 있습니다.</p>' +
+      rows +
+      '<p class="muted tiny">모두 해제하면 다시 👤 개인 목록이 됩니다. 초대 내용도 서버에 저장되어 방을 함께 보는 모든 사람에게 보입니다.</p>';
+    openSheet('👥 구성원 초대 · ' + l.name, body,
+      '<button class="btn ghost" data-act="checklist">취소</button>' +
+      '<button class="btn primary" data-act="dosaveinvite" data-id="' + esc(l.id) + '">초대 저장</button>');
+  }
+  function saveListInvite(lid) {
+    var l = (S.checklist || []).filter(function (x) { return String(x.id) === String(lid); })[0];
+    if (!l) return;
+    var picked = $$('[data-inv]').filter(function (x) { return x.checked && !x.disabled; }).map(function (x) { return x.getAttribute('data-inv'); });
+    l.sharedWith = picked;
+    if (picked.length && !l.ownerId) l.ownerId = meId() || '';
+    touch(); openChecklist(); render();
+    var n = listParticipants(l).length;
+    toast(picked.length ? '👥 공동 목록으로 저장했어요 · ' + n + '명이 함께 작성' : '👤 개인 목록으로 되돌렸어요', true);
+  }
+
   function chkUpdate(mut) {
-    var u = currentUser();
-    u.data = u.data || {};
-    mut(u.data);
+    var l = currentList();
+    if (!l) return;
+    l.data = l.data || {};
+    mut(l.data);
     touch(); openChecklist(); render();
   }
 
@@ -1272,15 +1780,13 @@
     var over = $('#d_over');
     if (!over || over.checked) S.schedule = draft;
     else S.schedule = (S.schedule || []).concat(draft);
-    S.schedule.sort(function (a, b) {
-      var ka = (a.date || '') + (a.time || ''), kb = (b.date || '') + (b.time || '');
-      return ka < kb ? -1 : ka > kb ? 1 : 0;
-    });
-    // 준비물: 첫 사용자 데이터를 초안으로 교체(기존 체크는 유지)
+    S.schedule.forEach(function (it) { if (!it.scope) it.scope = 'common'; });
+    S.schedule.sort(byDateTime);
+    // 준비물: 지금 보고 있는 목록을 초안으로 교체(기존 체크는 유지)
     S.checklist = S.checklist || [];
-    if (!S.checklist.length) S.checklist.push({ id: 1, name: '나', data: chk });
+    if (!S.checklist.length) S.checklist.push({ id: 1, name: '나', ownerId: '', sharedWith: [], data: chk });
     else {
-      var u = S.checklist.filter(function (x) { return x.id === S.currentUser; })[0] || S.checklist[0];
+      var u = currentList() || S.checklist[0];
       var merged = {};
       Object.keys(chk).forEach(function (cat) {
         var prev = (u.data && u.data[cat]) || [];
@@ -1366,6 +1872,8 @@
 
   /* ---------------- 클릭 처리 ---------------- */
   document.addEventListener('click', function (ev) {
+    // 폼 요소(티켓 카드의 날짜 입력 등)를 누를 때는 카드 열기·탭 전환으로 이어지지 않는다
+    if (ev.target && ev.target.closest && ev.target.closest('input,select,textarea')) return;
     var t = ev.target.closest ? ev.target.closest('[data-act]') : null;
     if (!t) return;
     // 시트 내부를 눌렀는데 가장 가까운 동작이 시트 바깥(배경 닫기)이면 무시
@@ -1379,7 +1887,7 @@
     if (act !== 'openitem') ev.stopPropagation();
 
     switch (act) {
-      case 'close': closeSheet(); break;
+      case 'close': { ui.back = null; closeSheet(); break; }
       case 'unlock': doUnlock(); break;
       case 'locknow': {
         setToken('');
@@ -1414,16 +1922,138 @@
       case 'settings': openSettings(); break;
       case 'editmode': ui.edit = !ui.edit; render(); break;
       case 'jumpnow': jumpToNow(); break;
-      case 'openitem': if (!ui.edit) openItem(id); break;
+      case 'openitem': {
+        if (ui.edit) break;
+        if (!t.getAttribute('data-src')) ui.back = null;
+        openItem(id);
+        break;
+      }
       case 'edititem': openItemEdit(id); break;
+      case 'cancelitem': backTo(); break;
       case 'delitem': deleteItem(id); break;
-      case 'additem': openItemEdit(null); break;
+      case 'additem': ui.back = null; openItemEdit(null, { date: cfg().start }); break;
+      case 'additemday': ui.back = { type: 'day', date: t.getAttribute('data-date') }; openItemEdit(null, { date: t.getAttribute('data-date'), scope: ui.filter === 'common' ? 'common' : ui.filter === 'ticket' ? 'ticket' : ui.filter === 'member' ? 'member' : 'common', ticketId: ui.filterTicket, memberId: ui.filterMember }); break;
       case 'saveitem': saveItemForm(id, t.getAttribute('data-new') === '1'); break;
       case 'yt': openYt(id); break;
       case 'expense': openExpense(id); break;
       case 'addexpense': addExpense(id); break;
       case 'delexpense': delExpense(id, t.getAttribute('data-exp')); break;
       case 'budget': openBudget(); break;
+
+      /* ---- 달력 · 보기 모드 · 필터 ---- */
+      case 'viewmode': ui.viewMode = t.getAttribute('data-mode') === 'tl' ? 'tl' : 'cal'; saveView(); render(); break;
+      case 'filter':
+        ui.filter = t.getAttribute('data-filter') || 'all';
+        ensureFilterTarget(); saveView(); render();
+        break;
+      case 'pickticket': ui.filter = 'ticket'; ui.filterTicket = id; saveView(); render(); break;
+      case 'pickmember': ui.filter = 'member'; ui.filterMember = id; saveView(); render(); break;
+      case 'calnav': {
+        var bnd = calBounds();
+        ui.calMonth = monthShift(ui.calMonth || monthKey(cfg().start), Number(t.getAttribute('data-dir')) || 0);
+        if (ui.calMonth < bnd.min) ui.calMonth = bnd.min;
+        if (ui.calMonth > bnd.max) ui.calMonth = bnd.max;
+        saveView(); render();
+        break;
+      }
+      case 'calstart': ui.calMonth = monthKey(cfg().start); saveView(); render(); break;
+      case 'calday': openDay(t.getAttribute('data-date')); break;
+
+      /* ---- 카드 · 개인 일정 ---- */
+      case 'ticketdraw': openTicket(t.getAttribute('data-tk')); break;
+      case 'drawerfilter': {
+        ui.filter = 'ticket'; ui.filterTicket = id; ui.viewMode = 'cal'; ui.tab = 'guide';
+        ui.back = null; saveView(); closeSheet(); render();
+        break;
+      }
+      case 'addticketitem': {
+        var tk0 = ticketById(id) || {};
+        ui.back = { type: 'ticket', id: id };
+        openItemEdit(null, { date: tk0.date || cfg().start, scope: 'ticket', ticketId: id });
+        break;
+      }
+      case 'addmemberitem': {
+        var mm0 = memberById(id) || {};
+        var tk1 = ticketById(mm0.ticketId) || {};
+        ui.back = mm0.ticketId ? { type: 'ticket', id: mm0.ticketId } : null;
+        openItemEdit(null, { date: tk1.date || cfg().start, scope: 'member', memberId: id });
+        break;
+      }
+      case 'addmember': {
+        var nm0 = ($('#newmem') ? $('#newmem').value : '').replace(/[<>]/g, '').trim().slice(0, 20);
+        if (!nm0) { toast('구성원 이름을 입력하세요', false); break; }
+        S.members = S.members || [];
+        if (S.members.some(function (x) { return x.name === nm0 && x.ticketId === id; })) { toast('이미 이 카드에 있는 이름입니다', false); break; }
+        S.members.push({ id: TD.id('u'), name: nm0, ticketId: id, personalSpaceName: '' });
+        touch(); openTicket(id); render();
+        toast('구성원 추가 · ' + nm0, true);
+        break;
+      }
+      case 'delmember': {
+        var mm1 = memberById(id);
+        if (!mm1) break;
+        if (!confirm(mm1.name + ' 님을 구성원에서 뺄까요?\n이 구성원의 개인 일정도 함께 지워집니다.')) break;
+        var tkm = mm1.ticketId;
+        S.members = (S.members || []).filter(function (x) { return x.id !== id; });
+        S.schedule = (S.schedule || []).filter(function (it) { return !(it.scope === 'member' && it.memberId === id); });
+        (S.checklist || []).forEach(function (l) {
+          if (l.ownerId === id) l.ownerId = '';
+          l.sharedWith = (l.sharedWith || []).filter(function (x) { return x !== id; });
+        });
+        if (meId() === id) setMeId('');
+        touch();
+        if (tkm) openTicket(tkm); else closeSheet();
+        render();
+        break;
+      }
+
+      /* ---- 내 프로필 ---- */
+      case 'me': openMe(false); break;
+      case 'mepick': {
+        $$('.tkpickc').forEach(function (x) { x.classList.remove('on'); });
+        t.classList.add('on');
+        var hid = $('#me_ticket');
+        if (hid) hid.value = id;
+        ui.meTicket = id;
+        break;
+      }
+      case 'pickme': {
+        setMeId(id);
+        var mm2 = memberById(id);
+        if (mm2) {
+          ui.meTicket = mm2.ticketId;
+          var lst = ensureMemberList(mm2);
+          if (lst) S.currentUser = lst.id;
+        }
+        touch(); openMe(false); render();
+        break;
+      }
+      case 'saveme': saveMe(); break;
+      case 'meskip': { try { localStorage.setItem('cebu_me_skip_' + tripId, '1'); } catch (e) { } closeSheet(); break; }
+
+      /* ---- 준비물 목록(개인 · 공동) ---- */
+      case 'chklist': S.currentUser = isNaN(Number(id)) ? id : Number(id); ui.chkCat = null; openChecklist(); break;
+      case 'listadd': {
+        var lname = ($('#newlist') ? $('#newlist').value : '').replace(/[<>]/g, '').trim().slice(0, 24);
+        if (!lname) { toast('새 목록 이름을 입력하세요', false); break; }
+        var nl = { id: Date.now() + Math.floor(Math.random() * 1000), name: lname, ownerId: meId() || '', sharedWith: [], data: TD.buildChecklist(cfg()) };
+        S.checklist.push(nl);
+        S.currentUser = nl.id; ui.chkCat = null;
+        touch(); openChecklist(); render();
+        toast('새 준비물 목록 · ' + lname, true);
+        break;
+      }
+      case 'chklistdel': {
+        if ((S.checklist || []).length <= 1) { toast('최소 1개 목록은 필요합니다', false); break; }
+        var dl = (S.checklist || []).filter(function (x) { return String(x.id) === String(id); })[0];
+        if (!confirm('‘' + ((dl && dl.name) || '목록') + '’ 준비물 목록을 삭제할까요?')) break;
+        S.checklist = S.checklist.filter(function (x) { return String(x.id) !== String(id); });
+        S.currentUser = S.checklist[0].id; ui.chkCat = null;
+        touch(); openChecklist(); render();
+        break;
+      }
+      case 'listshare': openListInvite(id); break;
+      case 'dosaveinvite': saveListInvite(id); break;
       case 'csv': exportCSV(); break;
       case 'checklist': openChecklist(); break;
       case 'archive': openArchive(); openArchiveFiles(); break;
@@ -1433,7 +2063,7 @@
       case 'draftfromsettings': openDraft(); break;
       case 'dodraft': applyDraft(); break;
 
-      case 'chkuser': S.currentUser = Number(id); ui.chkCat = null; touch(); openChecklist(); render(); break;
+      case 'chkuser': S.currentUser = isNaN(Number(id)) ? id : Number(id); ui.chkCat = null; touch(); openChecklist(); render(); break;
       case 'chkcat': ui.chkCat = cat; openChecklist(); break;
       case 'chktoggle':
         chkUpdate(function (d) { (d[cat] || []).forEach(function (it) { if (String(it.id) === String(id)) { it.checked = !it.checked; it.excluded = false; } }); });
@@ -1466,24 +2096,19 @@
         });
         break;
       }
-      case 'chkuseradd': {
-        var un = prompt('함께 보는 사람 이름 (예: 아내, 가족)', '사용자 ' + ((S.checklist || []).length + 1));
-        if (!un) break;
-        var nu = { id: Date.now(), name: un, data: TD.buildChecklist(cfg()) };
-        S.checklist.push(nu); S.currentUser = nu.id; ui.chkCat = null; touch(); openChecklist(); render();
-        break;
-      }
       case 'chkuserrename': {
-        var u = currentUser();
-        var rn = prompt('이름 변경', u.name);
+        var cl = currentList();
+        if (!cl) break;
+        var rn = prompt('목록 이름 변경', cl.name);
         if (!rn) break;
-        u.name = rn; touch(); openChecklist(); render();
+        cl.name = rn.replace(/[<>]/g, '').slice(0, 24);
+        touch(); openChecklist(); render();
         break;
       }
       case 'chkuserdel': {
-        if ((S.checklist || []).length <= 1) { toast('최소 1명은 필요합니다', false); break; }
-        if (!confirm('이 사람의 체크리스트를 삭제할까요?')) break;
-        S.checklist = S.checklist.filter(function (x) { return x.id !== S.currentUser; });
+        if ((S.checklist || []).length <= 1) { toast('최소 1개 목록은 필요합니다', false); break; }
+        if (!confirm('이 준비물 목록을 삭제할까요?')) break;
+        S.checklist = S.checklist.filter(function (x) { return String(x.id) !== String(S.currentUser); });
         S.currentUser = S.checklist[0].id; touch(); openChecklist(); render();
         break;
       }
@@ -1576,6 +2201,11 @@
     var t = ev.target;
     if (!t) return;
     if (t.id === 'lp') { ev.preventDefault(); doUnlock(); return; }
+    if (t.id === 'me_name') { ev.preventDefault(); saveMe(); return; }
+    if (t.id === 'newlist' || t.id === 'cknew' || t.id === 'cknewcount' || t.id === 'newmem') {
+      var actBtn = t.id === 'newlist' ? $('[data-act="listadd"]') : t.id === 'newmem' ? $('[data-act="addmember"]') : $('[data-act="chkadd"]');
+      if (actBtn) { ev.preventDefault(); actBtn.click(); return; }
+    }
     if (t.id === 'cg_invite' || t.id === 'cg_pass') {
       var g = $('#cg_invite');
       if (g && g.value.trim()) { ev.preventDefault(); createHere(g.value.trim(), $('#cg_pass') ? $('#cg_pass').value : ''); }
@@ -1591,6 +2221,15 @@
     }
     if (t.id === 'jsonfile' && t.files && t.files[0]) importJSON(t.files[0]);
     if (t.id === 's_city') { /* live hint */ }
+    if (t.matches('[data-msp]')) {
+      var mid = t.getAttribute('data-msp');
+      var mm = memberById(mid);
+      if (mm) {
+        mm.personalSpaceName = t.value.replace(/[<>]/g, '').trim().slice(0, 20);
+        touch(); render();
+      }
+    }
+    if (t.id === 'me_name' || t.id === 'me_space') { /* 저장 버튼으로 저장 */ }
   });
 
   document.addEventListener('input', function (ev) {
@@ -1847,5 +2486,6 @@
   document.body.appendChild(boot);
   load();
   setTimeout(function () { document.body.classList.remove('booting'); if (boot.parentNode) boot.remove(); }, 1200);
+  setTimeout(maybeAskMe, 1500);
   window.addEventListener('load', function () { if (boot.parentNode) boot.remove(); });
 })();
