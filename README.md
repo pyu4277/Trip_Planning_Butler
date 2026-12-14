@@ -24,6 +24,7 @@
 **방 · 설정**
 - 여행지·기간·동반자·예산을 바꾸면 일정과 준비물 초안을 다시 만들어 줌
 - 방(trip)마다 URL 파라미터 `?trip=<id>`로 분리 저장
+- 새 방은 초대 코드로만 만들 수 있고, 방마다 비밀번호를 걸어 링크를 아는 사람도 비밀번호를 넣어야 열리게 할 수 있음(서버 검증)
 
 **가계부 · 준비물 · 자료실**
 - 지출 기록과 예산 대비 요약(통화별 환산)
@@ -80,12 +81,40 @@ python3 build.py
 ## API
 
 ```
-GET  /api/state?trip=<id>   KV의 trip:<id> 값을 JSON으로 반환
-PUT  /api/state?trip=<id>   trip:<id> 에 저장 (256KB 이하)
+GET  /api/state?trip=<id>        KV의 trip:<id> 값을 JSON으로 반환 (잠긴 방이면 401 { locked:true, title })
+PUT  /api/state?trip=<id>        trip:<id> 에 저장 (256KB 이하) — 없는 방이면 초대 코드 필요, 잠긴 방이면 비밀번호/토큰 필요
+POST /api/unlock?trip=<id>       { password } 검증 → 세션 토큰 발급
+POST /api/room-password?trip=<id> { current, next } 방 비밀번호 설정·변경·해제 (next가 빈 값이면 잠금 해제)
+GET  /api/room-info?trip=<id>    { exists, hasPassword, title } — 잠금 화면 안내용
 ```
 
 - `trip`은 `^[a-z0-9_-]{1,40}$`만 허용하고, 없으면 `cebu-2027`을 사용합니다.
 - 예전 단일 키 `state`가 남아 있고 `trip:<id>`가 비어 있으면 한 번 이전합니다.
+
+## 초대 코드 · 방 잠금
+
+**초대 코드 (새 방 생성 제한)**
+- 아직 KV에 없는 방(`trip:<id>` 없음)을 `PUT /api/state`로 처음 만들 때는 요청 헤더 `x-invite-code`가 필요합니다. 없거나 틀리면 `403 { error: 'bad_invite_code' }`.
+- 코드는 Worker 환경변수 `INVITE_CODE` 또는 KV 키 `_sys:invite_code`에서 읽습니다(환경변수가 있으면 우선, 대소문자 구분 없음). 값을 저장소에 넣지 않습니다.
+- 예: `npx wrangler kv key put --namespace-id <KV ID> '_sys:invite_code' '원하는코드'` 또는 대시보드 Workers KV 화면에서 `_sys:invite_code` 값을 수정.
+
+**방 비밀번호 (방별 잠금)**
+- 비밀번호는 `meta:<id>`에 `{ alg:'pbkdf2-sha256', iter, salt, hash, ver }`로만 저장합니다(PBKDF2-HMAC-SHA256, 16바이트 salt). 해시는 API 응답에 절대 내려가지 않고 `hasPassword`/`x-room-locked` 헤더로만 알립니다.
+- 비밀번호가 걸린 방은 `GET`·`PUT /api/state`에 `x-room-token`(세션 토큰) 또는 `x-room-pass`(비밀번호)가 있어야 하며, 없으면 `401 { locked:true, title }`만 응답합니다.
+- `POST /api/unlock`이 발급하는 토큰은 `sess:<token>`에 TTL 30일로 저장되고, 비밀번호를 바꾸면(`ver` 증가) 이전 토큰은 즉시 무효가 됩니다.
+- 잠금 해제 실패는 `rl:<id>:<ip>`에 10분간 집계해 12회를 넘으면 `429`로 잠시 막습니다.
+- 새 방을 만들 때 비밀번호를 함께 정하려면 `PUT /api/state`에 `x-new-room-pass` 헤더를 붙입니다(응답에 바로 쓸 수 있는 `token` 포함).
+
+## KV 키
+
+| 키 | 내용 |
+| --- | --- |
+| `trip:<id>` | 여행 문서(JSON) |
+| `meta:<id>` | 방 비밀번호 해시(서버 전용) |
+| `sess:<token>` | 잠금 해제 세션(TTL 30일) |
+| `rl:<id>:<ip>` | 잠금 해제 실패 횟수(TTL 10분) |
+| `_sys:invite_code` | 초대 코드 |
+| `state` | 예전 단일 저장 키(백업 보존) |
 
 ## 저장 규칙
 

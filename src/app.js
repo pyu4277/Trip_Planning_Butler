@@ -7,6 +7,8 @@
   var TD = window.TRIPDATA;
   var DEFAULT_TRIP = 'cebu-2027';
   var API = '/api/state';
+  var UNLOCK_API = '/api/unlock';
+  var ROOMPASS_API = '/api/room-password';
 
   /* ---------------- 기본 유틸 ---------------- */
   function $(s, r) { return (r || document).querySelector(s); }
@@ -169,17 +171,18 @@
     cfg.party = 'family';
     cfg.generated = true;
     cfg.tickets = [
-      { id: TD.id('t'), label: '나', pax: '1 adult', accent: 'coral', date: (old && old.me) || '2027-06-25', note: '출발 창 2027.06.25 ~ 06.28 · 체류 7~10일' },
-      { id: TD.id('t'), label: '가족 4명', pax: '2 adults · 2 kids', accent: 'teal', date: (old && old.fam) || '2027-06-14', note: '출발 창 2027.06.14 ~ 06.28 · 귀국 7.14~7.28' }
+      { id: TD.id('t'), label: 'PYU', pax: '1 ADULT', fromCode: 'ICN', toCode: 'CEB', accent: 'coral', date: (old && old.me) || '2027-06-25', note: '출발 창 2027.06.25 ~ 06.28 · 체류 7~10일' },
+      { id: TD.id('t'), label: 'PYU Family', pax: '2 ADULTS · 2 KIDS', fromCode: 'ICN', toCode: 'CEB', accent: 'teal', date: (old && old.fam) || '2027-06-14', note: '출발 창 2027.06.14 ~ 06.28 · 귀국 7.14~7.28' },
+      { id: TD.id('t'), label: 'PSY Family', pax: '동생 가족', fromCode: 'AUS', fromLabel: '호주', toCode: 'CEB', accent: 'gold', date: '2027-06-01', note: '호주에서 출발 · 2027년 6월 1일쯤 세부 도착 예정' }
     ];
     var doc = {
       v: 2,
       cfg: cfg,
       record: [
-        { k: 'r0', label: '일행', value: (old && old.r_who) || '나 따로 / 아내·장모·아이 둘(네 명) 따로 출발' },
-        { k: 'r1', label: '내 일정', value: (old && old.r_me) || '2027년 6월 25~28일 출발, 7~10일 체류' },
-        { k: 'r2', label: '가족 일정', value: (old && old.r_fam) || '2027년 6월 14~28일 출발, 7월 14~28일 귀국 중 최저가 조합' },
-        { k: 'r3', label: '동생', value: (old && old.r_bro) || '호주에서 출발, 2027년 6월 1일쯤 세부 도착 예정 (참고)' },
+        { k: 'r0', label: '일행', value: (old && old.r_who) || 'PYU(나) · PYU Family(아내·장모·아이 둘, 네 명) · PSY Family(동생 가족) — 셋이 따로 출발' },
+        { k: 'r1', label: '내 일정', value: (old && old.r_me) || 'PYU · 2027년 6월 25~28일 출발, 7~10일 체류' },
+        { k: 'r2', label: '가족 일정', value: (old && old.r_fam) || 'PYU Family · 2027년 6월 14~28일 출발, 7월 14~28일 귀국 중 최저가 조합' },
+        { k: 'r3', label: '동생', value: (old && old.r_bro) || 'PSY Family · 호주에서 출발, 2027년 6월 1일쯤 세부 도착 예정' },
         { k: 'r4', label: '기준', value: (old && old.r_rule) || '가는 편·오는 편 합친 왕복 총액이 가장 싼 날짜' },
         { k: 'r5', label: '진행', value: (old && old.r_now) || '세부(CEB) 왕복 최저가 조사 중 — 확정되면 위 날짜를 바꿔 넣기' }
       ],
@@ -213,6 +216,8 @@
   /* ---------------- 상태 ---------------- */
   var tripId = tripFromUrl();
   var S = null;
+  // 방 잠금 상태: 서버 meta:<trip> 값에서 온 정보만 담는다(해시는 절대 오지 않음)
+  var auth = { hasPassword: false, locked: false, roomExists: true };
   var ui = {
     tab: 'dday',
     edit: false,
@@ -225,6 +230,26 @@
     loading: true
   };
   var saveTimer = null, lastSent = '', serverState = 'unknown';
+
+  /* ---------------- 방 잠금: 토큰 보관 ---------------- */
+  function tokenKey() { return 'cebu_pass_' + tripId; }
+  function getToken() { try { return localStorage.getItem(tokenKey()) || ''; } catch (e) { return ''; } }
+  function setToken(t) {
+    try { if (t) localStorage.setItem(tokenKey(), t); else localStorage.removeItem(tokenKey()); } catch (e) { }
+  }
+  function lockFlagKey() { return 'cebu_lock_' + tripId; }
+  // 이 기기에서 한 번이라도 잠긴 방임을 알았다면, 서버 확인 전에는 캐시를 보여주지 않는다
+  function knownLocked() { try { return localStorage.getItem(lockFlagKey()) === '1'; } catch (e) { return false; } }
+  function setKnownLocked(v) {
+    try { if (v) localStorage.setItem(lockFlagKey(), '1'); else localStorage.removeItem(lockFlagKey()); } catch (e) { }
+  }
+  function apiHeaders(extra) {
+    var h = {};
+    if (extra) Object.keys(extra).forEach(function (k) { h[k] = extra[k]; });
+    var tk = getToken();
+    if (tk) h['x-room-token'] = tk;
+    return h;
+  }
 
   function cfg() { return S.cfg; }
 
@@ -245,7 +270,7 @@
       var rooms = roomList();
       var i = -1;
       rooms.forEach(function (r, idx) { if (r.id === tripId) i = idx; });
-      var rec = { id: tripId, title: cfg().title, city: cfg().city, start: cfg().start, updatedAt: S.updatedAt || nowISO() };
+      var rec = { id: tripId, title: cfg().title, city: cfg().city, start: cfg().start, updatedAt: S.updatedAt || nowISO(), locked: !!auth.hasPassword };
       if (i >= 0) rooms[i] = rec; else rooms.unshift(rec);
       localStorage.setItem('trip.rooms', JSON.stringify(rooms.slice(0, 30)));
     } catch (e) { }
@@ -263,8 +288,19 @@
       var body = docJSON();
       if (body === lastSent) { serverState = 'saved'; return; }
       fetch(API + '?trip=' + encodeURIComponent(tripId), {
-        method: 'PUT', headers: { 'content-type': 'application/json' }, body: body, cache: 'no-store'
+        method: 'PUT', headers: apiHeaders({ 'content-type': 'application/json' }), body: body, cache: 'no-store'
       }).then(function (r) {
+        if (r.status === 401) {              // 잠긴 방 — 세션 만료/비밀번호 변경
+          setToken('');
+          serverState = 'locked';
+          showLock(cfg().title, '잠금이 다시 걸렸습니다. 방 비밀번호를 입력해 주세요.');
+          return;
+        }
+        if (r.status === 403) {              // 아직 없는 방 — 초대 코드 필요
+          serverState = 'locked';
+          showCreateGate();
+          return;
+        }
         if (!r.ok) throw new Error('HTTP ' + r.status);
         lastSent = body; serverState = 'saved'; toast('저장됨 · 모든 기기에 공유', true);
       }).catch(function () {
@@ -286,26 +322,168 @@
     tipTimer = setTimeout(function () { t.className = 'toast'; }, 1900);
   }
 
+  /* ---------------- 🔒 방 잠금 화면 ---------------- */
+  function lockErr(msg) {
+    var el = $('#lperr');
+    if (el) el.textContent = msg || '';
+  }
+  function showLock(title, msg) {
+    auth.locked = true;
+    closeSheet();
+    var app = $('#app');
+    if (app) app.innerHTML = '';                 // 뒤에 남은 내용은 지운다
+    if ($('#lockwrap')) { lockErr(msg); return; }
+    var w = document.createElement('div');
+    w.className = 'lockwrap';
+    w.id = 'lockwrap';
+    w.innerHTML = '' +
+      '<div class="lockcard">' +
+      '  <div class="lockicon">🔒</div>' +
+      '  <p class="eyebrow">비밀번호로 잠긴 여행 방</p>' +
+      '  <h1>' + esc(title || tripId) + '</h1>' +
+      '  <p class="muted small">링크를 아는 사람도 방 비밀번호를 넣어야 열 수 있어요.</p>' +
+      '  <input id="lp" type="password" placeholder="방 비밀번호" autocomplete="current-password" enterkeyhint="go">' +
+      '  <p class="lockerr" id="lperr">' + esc(msg || '') + '</p>' +
+      '  <button class="btn primary" id="lpbtn" data-act="unlock">열기</button>' +
+      '  <p class="muted tiny" style="margin-top:12px">비밀번호를 잊었다면 방을 만든 사람에게 문의하세요.</p>' +
+      '</div>';
+    document.body.appendChild(w);
+    var inp = $('#lp');
+    if (inp) setTimeout(function () { try { inp.focus(); } catch (e) { } }, 60);
+  }
+  function hideLock() {
+    auth.locked = false;
+    var w = $('#lockwrap');
+    if (w && w.parentNode) w.parentNode.removeChild(w);
+  }
+  function doUnlock() {
+    var inp = $('#lp');
+    if (!inp) return;
+    var p = inp.value || '';
+    if (!p) { lockErr('비밀번호를 입력하세요'); return; }
+    var btn = $('#lpbtn');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    lockErr('');
+    fetch(UNLOCK_API + '?trip=' + encodeURIComponent(tripId), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: p }), cache: 'no-store'
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) { return { s: r.status, b: b }; });
+    }).then(function (o) {
+      if (o.s === 200 && o.b && o.b.token) {
+        setToken(o.b.token);
+        setKnownLocked(true);
+        auth.hasPassword = true;
+        hideLock();
+        load();                                  // 토큰으로 다시 불러오기
+      } else {
+        lockErr((o.b && o.b.message) || '비밀번호가 맞지 않습니다');
+        if (btn) { btn.disabled = false; btn.textContent = '열기'; }
+        try { inp.select(); } catch (e) { }
+      }
+    }).catch(function () {
+      lockErr('서버에 연결하지 못했습니다');
+      if (btn) { btn.disabled = false; btn.textContent = '열기'; }
+    });
+  }
+
+  // 방 비밀번호 설정 · 변경 · 해제 (서버 meta:<trip> 갱신)
+  function setRoomPass(current, next) {
+    fetch(ROOMPASS_API + '?trip=' + encodeURIComponent(tripId), {
+      method: 'POST', headers: apiHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ current: current || '', next: next || '' }), cache: 'no-store'
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) { return { s: r.status, b: b }; });
+    }).then(function (o) {
+      if (o.s === 200 && o.b && o.b.ok) {
+        auth.hasPassword = !!o.b.hasPassword;
+        setKnownLocked(auth.hasPassword);
+        if (o.b.token) setToken(o.b.token);
+        else if (!auth.hasPassword) setToken('');
+        closeSheet(); render();
+        toast(auth.hasPassword ? '🔒 방 비밀번호를 설정했어요 · 이제 링크를 알아도 비밀번호가 필요해요' : '잠금을 풀었어요', true);
+      } else {
+        toast((o.b && o.b.message) || '비밀번호를 바꾸지 못했습니다', false);
+      }
+    }).catch(function () { toast('서버에 연결하지 못했습니다', false); });
+  }
+
+  // 아직 없는 주소로 들어왔을 때: 초대 코드를 받아 새 방 만들기
+  function showCreateGate() {
+    if ($('#cg_invite')) return;                 // 이미 열려 있음
+    var body = '' +
+      '<p class="muted small" style="margin-top:0">이 주소의 여행 방이 아직 없습니다. 새로 만들려면 초대 코드가 필요합니다.</p>' +
+      '<p class="muted tiny">방 ID: <b>' + esc(tripId) + '</b></p>' +
+      '<label>초대 코드 <input id="cg_invite" placeholder="초대 코드" autocomplete="off"></label>' +
+      '<label>방 비밀번호 (선택 · 권장) <input id="cg_pass" type="password" placeholder="비워 두면 잠그지 않습니다" autocomplete="new-password"></label>' +
+      '<p class="muted tiny">비밀번호를 정하면 이 방은 링크를 아는 사람도 비밀번호를 넣어야 열 수 있습니다.</p>';
+    openSheet('🔒 새 방 만들기 · 초대 코드', body,
+      '<button class="btn primary wide" data-act="gatecreate">초대 코드 확인하고 방 만들기</button>');
+  }
+
+  function createHere(invite, pass) {
+    var body = docJSON();
+    fetch(API + '?trip=' + encodeURIComponent(tripId), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-invite-code': invite, 'x-new-room-pass': pass || '' },
+      body: body, cache: 'no-store'
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) { return { s: r.status, b: b }; });
+    }).then(function (o) {
+      if (o.s === 200 && o.b && o.b.ok) {
+        if (o.b.token) { setToken(o.b.token); setKnownLocked(true); }
+        try { localStorage.setItem('trip.doc.' + tripId, body); } catch (e) { }
+        auth.hasPassword = !!o.b.hasPassword;
+        toast(auth.hasPassword ? '방을 만들고 잠갔어요' : '방을 만들었어요', true);
+        closeSheet();
+        setTimeout(function () { location.reload(); }, 400);
+      } else {
+        toast((o.b && o.b.message) || '초대 코드가 맞지 않습니다', false);
+      }
+    }).catch(function () { toast('서버에 연결하지 못했습니다', false); });
+  }
+
   /* ---------------- 불러오기 ---------------- */
   function load() {
     var cached = null, fromCache = false;
     try { cached = JSON.parse(localStorage.getItem('trip.doc.' + tripId) || 'null'); } catch (e) { }
-    if (cached && cached.v === 2) { S = normalizeDoc(cached, tripId); fromCache = true; }
-    else { S = newDoc(tripId); }
-    ui.loading = false;
-    render();
+    // 잠긴 방이면 서버가 열어 줄 때까지 캐시 내용을 화면에 올리지 않는다
+    var waitServer = knownLocked() && !getToken();
+    if (!waitServer) {
+      if (cached && cached.v === 2) { S = normalizeDoc(cached, tripId); fromCache = true; }
+      else { S = newDoc(tripId); }
+      ui.loading = false;
+      render();
+    }
 
-    fetch(API + '?trip=' + encodeURIComponent(tripId), { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    fetch(API + '?trip=' + encodeURIComponent(tripId), { cache: 'no-store', headers: apiHeaders() })
+      .then(function (r) {
+        if (r.status === 401) {
+          return r.json().catch(function () { return {}; }).then(function (b) {
+            showLock((b && b.title) || '', '');
+            return null;
+          });
+        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        var lockedHdr = r.headers.get('x-room-locked');
+        var existsHdr = r.headers.get('x-room-exists');
+        auth.hasPassword = lockedHdr === '1';
+        auth.roomExists = existsHdr !== '0';
+        setKnownLocked(auth.hasPassword);
+        if (!waitServer) hideLock();
+        return r.json();
+      })
       .then(function (doc) {
+        if (!doc) return;                                  // 잠금 화면을 띄웠음
         var empty = !doc || (typeof doc === 'object' && Object.keys(doc).length === 0);
         if (empty) {
-          lastSent = '';                     // 서버가 비었으니 지금 화면을 올림
+          lastSent = '';                                   // 서버가 비었으니 지금 화면을 올림
+          if (!auth.roomExists) { showCreateGate(); return; }   // 새 방 → 초대 코드 필요
           if (!fromCache) save(true);
           return;
         }
         var incoming = (doc.v === 2) ? normalizeDoc(doc, tripId) : upgradeLegacy(doc);
-        var localNewer = fromCache && S.updatedAt && incoming.updatedAt && (new Date(S.updatedAt) > new Date(incoming.updatedAt));
+        var localNewer = fromCache && S && S.updatedAt && incoming.updatedAt && (new Date(S.updatedAt) > new Date(incoming.updatedAt));
         if (localNewer) { lastSent = JSON.stringify(incoming); return; }
         S = incoming;
         lastSent = JSON.stringify(doc);                  // 서버가 가진 내용
@@ -313,7 +491,8 @@
         render();
       })
       .catch(function () {
-        if (!fromCache) save(false);
+        if (!S) { S = newDoc(tripId); ui.loading = false; render(); }
+        if (!fromCache && S) save(false);
         toast('서버에 연결하지 못했습니다 · 이 기기에만 표시', false);
       });
   }
@@ -381,10 +560,16 @@
       '    </button>' +
       '    <div class="topbtns">' +
       (pill ? '<span class="pill">' + pill + '</span>' : '') +
+      (auth.hasPassword
+        ? '      <button class="iconbtn" data-act="locknow" title="방 잠그기 (비밀번호 다시 입력)">🔓</button>'
+        : '      <button class="iconbtn" data-act="passhint" title="방 비밀번호 설정">🔒</button>') +
       '      <button class="iconbtn" data-act="rooms" title="방 전환">⇄</button>' +
       '      <button class="iconbtn" data-act="settings" title="여행 설정">⚙︎</button>' +
       '    </div>' +
       '  </div>' +
+      (!auth.hasPassword
+        ? '  <button class="lockbadge" data-act="passhint">🔓 비밀번호 미설정 — 설정에서 이 방 잠그기</button>'
+        : '') +
       '  <nav class="tabs">' +
       '    <button class="tab' + (ui.tab === 'dday' ? ' on' : '') + '" data-act="tab" data-tab="dday">✈️ 디데이 &amp; 현황</button>' +
       '    <button class="tab' + (ui.tab === 'guide' ? ' on' : '') + '" data-act="tab" data-tab="guide">🗓️ 여행 가이드 &amp; 일정</button>' +
@@ -442,13 +627,15 @@
     else if (n === 0) { num = 'DAY'; cap = '오늘이 출발일'; }
     else { pre = 'D+'; num = String(-n); cap = '출발한 지'; }
     var accent = t.accent === 'teal' ? 'var(--teal)' : t.accent === 'gold' ? 'var(--gold)' : 'var(--coral)';
+    var from = t.fromLabel || t.fromCode || c.fromCode || '—';
+    var to = t.toLabel || t.toCode || c.toCode || '—';
     return '<article class="ticket" style="--accent:' + accent + '">' +
       '<div class="tk-main">' +
       '  <div class="who">' + esc(t.label || '티켓') + (t.pax ? ' <span class="pax">' + esc(t.pax) + '</span>' : '') + '</div>' +
       '  <div class="dday"><span class="pre">' + pre + '</span><span class="num">' + num + '</span><span class="cap">' + esc(cap) + '</span></div>' +
-      '  <div class="route"><span>' + esc(c.fromCode || '—') + '</span>' +
+      '  <div class="route"><span>' + esc(from) + '</span>' +
       '    <svg viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 6 H98" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" fill="none"/><path d="M88 2 L96 6 L88 10" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>' +
-      '    <span>' + esc(c.toCode || '—') + '</span></div>' +
+      '    <span>' + esc(to) + '</span></div>' +
       (t.note ? '  <p class="meta">' + esc(t.note) + '</p>' : '') +
       '</div>' +
       '<div class="stub">' +
@@ -928,7 +1115,7 @@
     var rooms = roomList();
     var list = rooms.map(function (r) {
       return '<button class="roomrow' + (r.id === tripId ? ' on' : '') + '" data-act="switchroom" data-id="' + esc(r.id) + '">' +
-        '<b>' + esc(r.title || r.id) + '</b><span>' + esc(r.city || '') + ' · ' + esc(r.start || '') + '</span>' +
+        '<b>' + (r.locked ? '🔒 ' : '') + esc(r.title || r.id) + '</b><span>' + esc(r.city || '') + ' · ' + esc(r.start || '') + '</span>' +
         (r.id === tripId ? '<i>현재</i>' : '') + '</button>';
     }).join('');
     var link = location.origin + '/?trip=' + encodeURIComponent(tripId);
@@ -946,12 +1133,16 @@
       }).join('') + '</select></label>' +
       '<label>방 ID (링크 주소) <input id="nr_id" placeholder="자동 생성"></label>' +
       '<p class="muted small">방 ID는 영문·숫자·하이픈만 됩니다. 비워 두면 자동으로 만듭니다.</p>' +
+      '<h4 class="sect">🔒 잠금</h4>' +
+      '<label>초대 코드 <input id="nr_invite" placeholder="새 방을 만들려면 필요합니다" autocomplete="off"></label>' +
+      '<label>방 비밀번호 (선택 · 권장) <input id="nr_pass" type="password" placeholder="비워 두면 잠그지 않습니다" autocomplete="new-password"></label>' +
+      '<p class="muted small">초대 코드가 맞아야 새 방이 만들어집니다. 비밀번호를 정하면 링크를 아는 사람도 비밀번호를 넣어야 이 방을 열 수 있습니다.</p>' +
       '<button class="btn primary wide" data-act="createroom">＋ 새 방 만들고 이동</button>';
     openSheet('내 여행 · 방 전환', body, '<button class="btn ghost" data-act="close">닫기</button>');
   }
 
   /* ---- 설정 ---- */
-  function openSettings() {
+  function openSettings(after) {
     var c = cfg();
     var inf = TD.inferSettings(c.city || '');
     var curOpts = Object.keys(TD.CURRENCIES).map(function (k) {
@@ -997,6 +1188,18 @@
       '<h4 class="sect">티켓 · 일행</h4>' +
       '<div class="tklist">' + (tickets || '') + '</div>' +
       '<button class="btn ghost wide" data-act="tkadd">＋ 티켓 추가</button>' +
+      '<h4 class="sect" id="sect_pass">🔒 방 비밀번호</h4>' +
+      (auth.hasPassword
+        ? '<p class="muted tiny">이 방은 비밀번호로 잠겨 있습니다. 링크를 아는 사람도 비밀번호를 넣어야 열 수 있어요.</p>' +
+          '<label>지금 쓰는 비밀번호 <input id="s_curpass" type="password" autocomplete="current-password" placeholder="확인용"></label>'
+        : '<p class="muted tiny">비밀번호를 정하면 링크를 아는 사람도 비밀번호를 넣어야 이 방을 열 수 있어요. (4자 이상)</p>') +
+      '<div class="form2">' +
+      '  <label>' + (auth.hasPassword ? '새 비밀번호' : '방 비밀번호') + ' <input id="s_newpass" type="password" autocomplete="new-password" placeholder="4자 이상"></label>' +
+      '  <label>한 번 더 <input id="s_newpass2" type="password" autocomplete="new-password" placeholder="같게 입력"></label>' +
+      '</div>' +
+      (auth.hasPassword
+        ? '<div class="drow2"><button class="btn ghost" data-act="savepass">비밀번호 변경</button><button class="btn danger" data-act="clearpass">잠금 해제</button></div>'
+        : '<button class="btn primary wide" data-act="savepass">🔒 이 방 잠그기</button>') +
       '<h4 class="sect">데이터</h4>' +
       '<div class="drow2"><button class="btn ghost" data-act="exportjson">JSON 내보내기</button>' +
       '<button class="btn ghost" data-act="importjson">JSON 가져오기</button></div>' +
@@ -1006,6 +1209,7 @@
       '<button class="btn ghost" data-act="close">취소</button>' +
       '<button class="btn accent" data-act="draftfromsettings">✨ AI 초안</button>' +
       '<button class="btn primary" data-act="savesettings">저장</button>');
+    if (typeof after === 'function') setTimeout(after, 40);
   }
 
   function readSettingsForm() {
@@ -1176,6 +1380,35 @@
 
     switch (act) {
       case 'close': closeSheet(); break;
+      case 'unlock': doUnlock(); break;
+      case 'locknow': {
+        setToken('');
+        showLock(cfg().title, '다시 열려면 방 비밀번호를 입력하세요.');
+        break;
+      }
+      case 'passhint': openSettings(function () { var s = $('#sect_pass'); if (s && s.scrollIntoView) s.scrollIntoView({ block: 'center' }); }); break;
+      case 'savepass': {
+        var np = $('#s_newpass') ? $('#s_newpass').value : '';
+        var np2 = $('#s_newpass2') ? $('#s_newpass2').value : '';
+        var cp = $('#s_curpass') ? $('#s_curpass').value : '';
+        if (!np || np.length < 4) { toast('비밀번호는 4자 이상으로 정해 주세요', false); break; }
+        if (np !== np2) { toast('두 번 입력한 비밀번호가 다릅니다', false); break; }
+        if (auth.hasPassword && !cp && !getToken()) { toast('지금 쓰는 비밀번호를 입력하세요', false); break; }
+        setRoomPass(cp, np);
+        break;
+      }
+      case 'clearpass': {
+        if (!confirm('이 방의 비밀번호 잠금을 풀까요?\n링크를 아는 사람은 누구나 열 수 있게 됩니다.')) break;
+        setRoomPass($('#s_curpass') ? $('#s_curpass').value : '', '');
+        break;
+      }
+      case 'gatecreate': {
+        var gv = $('#cg_invite') ? $('#cg_invite').value.trim() : '';
+        var gp = $('#cg_pass') ? $('#cg_pass').value : '';
+        if (!gv) { toast('초대 코드를 입력하세요', false); break; }
+        createHere(gv, gp);
+        break;
+      }
       case 'tab': ui.tab = t.getAttribute('data-tab'); render(); break;
       case 'rooms': openRooms(); break;
       case 'settings': openSettings(); break;
@@ -1338,6 +1571,17 @@
   });
 
   /* ---- 입력 처리 ---- */
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Enter') return;
+    var t = ev.target;
+    if (!t) return;
+    if (t.id === 'lp') { ev.preventDefault(); doUnlock(); return; }
+    if (t.id === 'cg_invite' || t.id === 'cg_pass') {
+      var g = $('#cg_invite');
+      if (g && g.value.trim()) { ev.preventDefault(); createHere(g.value.trim(), $('#cg_pass') ? $('#cg_pass').value : ''); }
+    }
+  });
+
   document.addEventListener('change', function (ev) {
     var t = ev.target;
     if (t.matches('[data-ticketdate]')) {
@@ -1552,7 +1796,11 @@
     }
     c.tickets = [{ id: TD.id('t'), label: (TD.PARTY[party] || {}).label || '나', pax: (TD.PARTY[party] || {}).pax || '', accent: 'coral', date: start, note: '' }];
     var doc = newDoc(rid, c);
-    // 새 방: 서버에 초기 저장 후 이동
+    // 새 방: 초대 코드(필수) + 방 비밀번호(선택)와 함께 서버에 초기 저장 후 이동
+    var invite = ($('#nr_invite') ? $('#nr_invite').value : '').trim();
+    var np = ($('#nr_pass') ? $('#nr_pass').value : '');
+    if (!invite) { toast('초대 코드를 입력하세요', false); return; }
+    if (np && np.length < 4) { toast('방 비밀번호는 4자 이상으로 정해 주세요', false); return; }
     if (inf2.isKnown) {
       doc.schedule = TD.buildDraft(c);
       doc.checklist = [{ id: 1, name: '나', data: TD.buildChecklist(c) }];
@@ -1562,8 +1810,21 @@
     }
     try { localStorage.setItem('trip.doc.' + rid, JSON.stringify(doc)); } catch (e) { }
     fetch(API + '?trip=' + encodeURIComponent(rid), {
-      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc), cache: 'no-store'
-    }).then(function () {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-invite-code': invite, 'x-new-room-pass': np || '' },
+      body: JSON.stringify(doc), cache: 'no-store'
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) { return { s: r.status, b: b }; });
+    }).then(function (o) {
+      if (o.s === 403) { toast('초대 코드가 맞지 않습니다', false); return; }
+      if (o.s === 400) { toast((o.b && o.b.message) || '방 비밀번호를 확인해 주세요', false); return; }
+      if (o.s !== 200) { toast('방을 만들지 못했습니다', false); return; }
+      if (o.b && o.b.token) {
+        try {
+          localStorage.setItem('cebu_pass_' + rid, o.b.token);
+          localStorage.setItem('cebu_lock_' + rid, '1');
+        } catch (e) { }
+      }
       location.href = location.origin + '/?trip=' + encodeURIComponent(rid);
     }).catch(function () {
       location.href = location.origin + '/?trip=' + encodeURIComponent(rid);
